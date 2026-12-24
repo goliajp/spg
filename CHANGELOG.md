@@ -136,6 +136,12 @@ the current build; this file is a release-organized view.
   new order of a checkpoint's files. Rows can still come back twice after such
   an interruption when the snapshot on disk already holds records of the
   current WAL file, and after an interrupted start that saves its snapshot.
+- Rows that `COPY t FROM STDIN WITH (ON_ERROR set_null)`, or the same `COPY`
+  from a file, stored outside a transaction block are no longer rolled back
+  by the next start after a crash. It answered `COPY 3`, but the log said that
+  the rows were in a transaction and held no `COMMIT` for it. A follower and a
+  subscriber did not get them either. No release had this loss; it came with
+  this release's record of which session and transaction a statement ran in.
 - A follower that is stopped or killed while it takes over a write, or whose
   connection breaks inside a record, has each of its primary's changes once
   when it starts again. It could apply such a change a second time (a row

@@ -105,16 +105,16 @@ fn ids(s: &mut TcpStream, sql: &str) -> String {
         .join(" ")
 }
 
-struct Pair {
+pub(crate) struct Pair {
     _p: common::ChildGuard,
     _s: common::ChildGuard,
-    publisher: TcpStream,
-    subscriber: TcpStream,
+    pub(crate) publisher: TcpStream,
+    pub(crate) subscriber: TcpStream,
 }
 
 /// A publisher (publication `pb` for `tables`, created on both sides by
 /// `ddl`) and a subscriber streaming it.
-fn pair(tag: &str, ddl: &[&str], tables: &str) -> Pair {
+pub(crate) fn pair(tag: &str, ddl: &[&str], tables: &str) -> Pair {
     let dir = unique_dir(tag);
     let (p_raw, p_addrs) = common::ServerBuilder::new()
         .arg_path(&dir.join("p.db"))
@@ -157,7 +157,7 @@ fn pair(tag: &str, ddl: &[&str], tables: &str) -> Pair {
 }
 
 /// What the subscriber answers to `listing` once it holds `marker`.
-fn converged(s: &mut TcpStream, listing: &str, marker: &str) -> String {
+pub(crate) fn converged(s: &mut TcpStream, listing: &str, marker: &str) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut seen = String::new();
     while Instant::now() < deadline {

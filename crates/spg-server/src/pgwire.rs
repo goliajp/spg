@@ -5154,25 +5154,22 @@ fn send_engine_error(stream: &mut dyn Write, e: &EngineError) -> std::io::Result
 /// before it may send ReadyForQuery, or the client's later frames arrive "while
 /// idle" and desync the protocol.
 fn drain_copy_in_frames(stream: &mut dyn ReadWrite) -> std::io::Result<()> {
-    loop {
-        let mut header = [0u8; 5];
-        if stream.read_exact(&mut header).is_err() {
-            return Ok(());
-        }
-        let ty = header[0];
-        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        let body_len = len.saturating_sub(4);
-        if body_len > 0 {
-            let mut body = vec![0u8; body_len];
-            if stream.read_exact(&mut body).is_err() {
-                return Ok(());
-            }
-        }
-        // CopyDone / CopyFail end the input stream.
+    // CopyDone / CopyFail end the input stream.
+    while let Ok((ty, _)) = read_copy_frame(stream) {
         if ty == b'c' || ty == b'f' {
-            return Ok(());
+            break;
         }
     }
+    Ok(())
+}
+
+fn read_copy_frame(stream: &mut dyn ReadWrite) -> std::io::Result<(u8, Vec<u8>)> {
+    let mut header = [0u8; 5];
+    stream.read_exact(&mut header)?;
+    let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+    let mut body = vec![0u8; len.saturating_sub(4)];
+    stream.read_exact(&mut body)?;
+    Ok((header[0], body))
 }
 
 /// v7.39 (round 252) — `COPY … TO '<file>'`: the server process writes
@@ -5397,8 +5394,8 @@ fn handle_copy_from_file(
     };
     let mut errors = spg_engine::copy_from::CopyRowErrors::new(&spec.options);
     // Same transaction + WAL discipline as the STDIN path (round 250).
-    let wrap = !errors.drops_any_failure()
-        && !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id));
+    let per_row = errors.drops_any_failure();
+    let wrap = !per_row && !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id));
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         return send_copy_in_failure(stream, &f);
     }
@@ -5418,9 +5415,7 @@ fn handle_copy_from_file(
             &mut notices,
             &mut inserted,
         ) {
-            if wrap {
-                copy_in_rollback(state, conn_state);
-            }
+            let f = copy_in_failed(state, conn_state, wrap, per_row, inserted).unwrap_or(f);
             return send_copy_in_failure(stream, &f);
         }
     }
@@ -5431,7 +5426,7 @@ fn handle_copy_from_file(
         if let Err(f) = copy_in_commit(state, conn_state) {
             return send_copy_in_failure(stream, &f);
         }
-    } else if let Err(e) = copy_in_fsync_unwrapped(state, &errors, inserted) {
+    } else if let Err(e) = copy_in_fsync_unwrapped(state, per_row, inserted) {
         return send_error(stream, "53100", &format!("{e}"));
     }
     notices.extend(errors.closing_notice());
@@ -5463,9 +5458,8 @@ fn send_copy_in_failure(stream: &mut dyn Write, f: &CopyInFailure) -> std::io::R
 }
 
 /// Run `sql` on this connection's slot and log it under the same engine
-/// guard; `sync`'s fsync follows once the guard is gone. COPY logs its own
-/// records, all inside a transaction: the client's or the one it opened.
-/// The rows written come back.
+/// guard; `sync`'s fsync follows once the guard is gone. The rows written
+/// come back.
 fn copy_in_execute(
     state: &Arc<ServerState>,
     conn_state: &crate::ConnState,
@@ -5573,11 +5567,10 @@ fn copy_tx_closed(conn_state: &crate::ConnState) {
         .store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// 9.2.0 — one record of a COPY, tagged with this connection's session
-/// and marked as inside its transaction. Untagged, its rows would replay
-/// on session 0 outside the transaction around them, and an unqualified
-/// target would resolve by another session's search path. The offset
-/// the WAL ends at afterwards.
+/// 9.2.0 — one record of a COPY, tagged with this connection's session and
+/// whether it is in a transaction: `ON_ERROR set_null` commits row by row,
+/// and recovery rolls back a transaction that has no COMMIT. The offset the
+/// WAL ends at afterwards.
 fn copy_log(
     state: &ServerState,
     engine: &mut spg_engine::Engine,
@@ -5604,14 +5597,9 @@ fn copy_log(
     // log never opened, and its COMMIT — with "nothing logged" to close —
     // was skipped.
     flush_deferred_begin(state, engine, conn_state)?;
-    let records = crate::wal_session::session_records(
-        state,
-        conn_state.pid,
-        Some(conn_state.tx_id),
-        engine,
-        true,
-        sql,
-    )?;
+    let (pid, tx) = (conn_state.pid, conn_state.tx_id);
+    let in_tx = engine.is_tx_open(tx) || crate::wal_tx_edge(sql) == crate::TxEdge::Closes;
+    let records = crate::wal_session::session_records(state, pid, Some(tx), engine, in_tx, sql)?;
     let end = crate::wal::write_wal_statement(state, &records, sql, engine.in_mysql_dialect())?;
     crate::wal_session::mark_logged(state, conn_state);
     Ok(end)
@@ -5654,8 +5642,7 @@ fn copy_in_row(
             return Ok(());
         }
     };
-    // v7.39 (round 250) — the row is in the wrapping transaction; its WAL
-    // record must be too (no fsync — COMMIT covers).
+    // no fsync: the COMMIT, or the end of a COPY that has none, covers it
     let wrote = match copy_in_execute(state, conn_state, &sql, false) {
         Ok(n) => n,
         // SPG's `ON_ERROR set_null`: the row is dropped, the COPY goes on.
@@ -5753,8 +5740,8 @@ fn handle_copy_from_stdin(
     // not poison the rest, and an error inside an engine transaction
     // aborts it — so that mode keeps per-row autocommit. Round 283: the
     // question is THIS connection's slot, not any open transaction.
-    let wrap = !errors.drops_any_failure()
-        && !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id));
+    let per_row = errors.drops_any_failure();
+    let wrap = !per_row && !crate::handles::local(state).is_ok_and(|e| e.is_tx_open(tx_id));
     if wrap && let Err(f) = copy_in_begin(state, conn_state) {
         send_copy_in_failure(stream, &f)?;
         return drain_copy_in_frames(stream);
@@ -5833,15 +5820,13 @@ fn handle_copy_from_stdin(
         }
     };
     loop {
-        let mut header = [0u8; 5];
-        stream.read_exact(&mut header)?;
-        let ty = header[0];
-        let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
-        let body_len = len.saturating_sub(4);
-        let mut body = vec![0u8; body_len];
-        if body_len > 0 {
-            stream.read_exact(&mut body)?;
-        }
+        let (ty, body) = match read_copy_frame(stream) {
+            Ok(frame) => frame,
+            Err(gone) => {
+                copy_in_fsync_unwrapped(state, per_row, inserted)?;
+                return Err(gone);
+            }
+        };
         let done = match ty {
             b'd' => {
                 if !ended {
@@ -5851,15 +5836,14 @@ fn handle_copy_from_stdin(
             }
             b'c' => true,
             b'f' => {
-                if wrap {
-                    copy_in_rollback(state, conn_state);
+                if let Some(f) = copy_in_failed(state, conn_state, wrap, per_row, inserted) {
+                    return send_copy_in_failure(stream, &f);
                 }
-                send_error(stream, "57014", "client aborted COPY")?;
-                return Ok(());
+                return send_error(stream, "57014", "client aborted COPY");
             }
             other => {
-                if wrap {
-                    copy_in_rollback(state, conn_state);
+                if let Some(f) = copy_in_failed(state, conn_state, wrap, per_row, inserted) {
+                    return send_copy_in_failure(stream, &f);
                 }
                 send_error(
                     stream,
@@ -5888,9 +5872,7 @@ fn handle_copy_from_stdin(
             buf.clear();
         }
         if let Err(f) = outcome {
-            if wrap {
-                copy_in_rollback(state, conn_state);
-            }
+            let f = copy_in_failed(state, conn_state, wrap, per_row, inserted).unwrap_or(f);
             send_copy_in_failure(stream, &f)?;
             if !done {
                 drain_copy_in_frames(stream)?;
@@ -5908,7 +5890,7 @@ fn handle_copy_from_stdin(
         if let Err(f) = copy_in_commit(state, conn_state) {
             return send_copy_in_failure(stream, &f);
         }
-    } else if let Err(e) = copy_in_fsync_unwrapped(state, &errors, inserted) {
+    } else if let Err(e) = copy_in_fsync_unwrapped(state, per_row, inserted) {
         return send_error(stream, "53100", &format!("{e}"));
     }
     notices.extend(errors.closing_notice());
@@ -5924,18 +5906,34 @@ fn handle_copy_from_stdin(
     Ok(())
 }
 
-/// Rows stored outside a wrapping transaction: inside the client's own,
-/// its COMMIT is the durability point; under `ON_ERROR set_null`'s
-/// per-row autocommit, one fsync here anchors them all.
+/// Rows stored without a wrapping transaction: the client's own COMMIT
+/// flushes them, or, committed one by one, this fsync at the COPY's end.
 fn copy_in_fsync_unwrapped(
     state: &Arc<ServerState>,
-    errors: &spg_engine::copy_from::CopyRowErrors,
+    per_row: bool,
     inserted: u64,
 ) -> std::io::Result<()> {
-    if errors.drops_any_failure() && inserted > 0 && crate::session_sync_commit(state) {
+    if per_row && inserted > 0 && crate::session_sync_commit(state) {
         crate::wal_fsync_now(state)?;
     }
     Ok(())
+}
+
+/// A failed COPY takes its own transaction back; rows committed one by one
+/// stay. What comes back is a failed flush, to be answered in its place.
+fn copy_in_failed(
+    state: &Arc<ServerState>,
+    conn_state: &crate::ConnState,
+    wrap: bool,
+    per_row: bool,
+    inserted: u64,
+) -> Option<CopyInFailure> {
+    if !wrap {
+        let e = copy_in_fsync_unwrapped(state, per_row, inserted).err()?;
+        return Some(CopyInFailure::Wal(format!("{e}")));
+    }
+    copy_in_rollback(state, conn_state);
+    None
 }
 
 /// SPG's `FORMAT json`: an INSERT for one object line, keys naming the

@@ -16,7 +16,7 @@ const NOT_NEW: &str = "55000 cannot perform COPY FREEZE because the table was no
                        truncated in the current subtransaction";
 const COPIED: Result<&str, &str> = Ok("COPY 1");
 
-fn send_query(s: &mut TcpStream, sql: &str) {
+pub(crate) fn send_query(s: &mut TcpStream, sql: &str) {
     let mut out = vec![b'Q'];
     out.extend_from_slice(&((sql.len() + 5) as u32).to_be_bytes());
     out.extend_from_slice(sql.as_bytes());
@@ -24,7 +24,7 @@ fn send_query(s: &mut TcpStream, sql: &str) {
     s.write_all(&out).unwrap();
 }
 
-fn fields(body: &[u8]) -> BTreeMap<u8, String> {
+pub(crate) fn fields(body: &[u8]) -> BTreeMap<u8, String> {
     body.split(|&b| b == 0)
         .filter(|f| !f.is_empty())
         .map(|f| (f[0], String::from_utf8_lossy(&f[1..]).into_owned()))
@@ -33,9 +33,15 @@ fn fields(body: &[u8]) -> BTreeMap<u8, String> {
 
 /// A COPY FROM STDIN of one row: the CopyInResponse first, then its tag or
 /// its error as `CODE message`, and the status the ReadyForQuery reports.
-fn copy(s: &mut TcpStream, sql: &str, row: &str) -> (Result<String, String>, u8) {
+pub(crate) fn copy(s: &mut TcpStream, sql: &str, row: &str) -> (Result<String, String>, u8) {
     send_query(s, sql);
-    let (ty, body) = msg(s);
+    // the tags of what a script runs before its COPY come first
+    let (ty, body) = loop {
+        let m = msg(s);
+        if m.0 != b'C' {
+            break m;
+        }
+    };
     assert_eq!(ty, b'G', "{sql}: {:?}", fields(&body));
     let data = format!("{row}\n");
     let mut out = vec![b'd'];
