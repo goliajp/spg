@@ -11,13 +11,15 @@ use crate::write_atomic;
 
 /// Checkpoint steps 1 to 3 (see `perform_checkpoint`): the manifest pairing
 /// `snapshot` with none of `wal`, the snapshot, and a new WAL file starting
-/// where `wal` ends. `after` runs after each step.
+/// where `wal` ends, which `start_file` puts in its place. `after` runs
+/// after each step.
 pub(crate) fn snapshot_and_new_file(
     db_path: &Path,
     wal_path: &Path,
     wal: &mut WalFile,
     snapshot: &[u8],
     cold_paths: &BTreeMap<u32, PathBuf>,
+    start_file: impl FnOnce(&mut WalFile, &Path, u64) -> std::io::Result<()>,
     after: impl Fn(u64),
 ) -> Result<(), String> {
     let old_len = wal.end_offset();
@@ -28,7 +30,7 @@ pub(crate) fn snapshot_and_new_file(
     write_atomic(db_path, snapshot)
         .map_err(|e| format!("CHECKPOINT snapshot write failed: {e}"))?;
     after(2);
-    wal.start_new_file(wal_path, end)
+    start_file(wal, wal_path, end)
         .map_err(|e| format!("CHECKPOINT could not start a new WAL file: {e}"))?;
     after(3);
     Ok(())

@@ -82,6 +82,7 @@ pub(crate) fn checkpoint_after_older_release(
         &mut wal,
         &snapshot,
         cold_paths,
+        crate::wal_file::WalFile::start_new_file,
         |_| {},
     )
     .map_err(std::io::Error::other)?;

@@ -195,6 +195,8 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     let Some(db_path) = state.db_path.as_deref() else {
         return Err("CHECKPOINT requires a db_path (server started without one)".into());
     };
+    // a follower's log holds what its engine does only between two frames
+    let followed = crate::replication::follow_log::section();
     // The engine write lock is held from the snapshot to the truncate.
     // 9.2.0 — every WAL record is written under this lock, so holding it
     // is what keeps a record written after the snapshot from being cut
@@ -253,7 +255,9 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
         .map_err(|_| String::from("WAL mutex poisoned"))?;
     let crash = |step| crash_here(state, step);
     let (snap, cold) = (&snapshot_bytes, &cold_paths);
-    checkpoint_file::snapshot_and_new_file(db_path, wal_path, &mut wal, snap, cold, crash)?;
+    let new_file = crate::replication::follow_sessions::NewFile::behind(state, &wal);
+    let start = |wal: &mut _, path: &_, origin| new_file.start(wal, path, origin);
+    checkpoint_file::snapshot_and_new_file(db_path, wal_path, &mut wal, snap, cold, start, crash)?;
     crate::control::note_checkpoint(counters);
     *state
         .wal_sync_clone
@@ -271,7 +275,10 @@ pub(crate) fn perform_checkpoint(state: &ServerState) -> Result<(), String> {
     checkpoint_file::head_new_file(
         &state.wal_poisoned,
         || crate::try_write_manifest(db_path, snap, cold, 0),
-        || wal.append(&crate::numbering::version_record()?).map(drop),
+        || {
+            wal.append(&crate::numbering::version_record()?)?;
+            new_file.end(&engine, &followed, &mut wal)
+        },
     )?;
     drop(wal);
     drop(durable);

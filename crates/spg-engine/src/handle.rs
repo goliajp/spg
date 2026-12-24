@@ -77,6 +77,9 @@ impl Engine {
     /// [`Self::connect`] reaches it. From here on the engine itself is a
     /// handle too and runs statements inside sections.
     pub fn detach_world(&mut self) {
+        // recovery changed its sessions in no section, and other handles
+        // may read them before this one leaves its first
+        self.publish_session_images();
         match core::mem::replace(&mut self.world, WorldRef::Detached) {
             WorldRef::Owned(world) => self.shared.world.install(world),
             other => self.world = other,

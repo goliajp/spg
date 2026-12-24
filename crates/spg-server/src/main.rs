@@ -2787,8 +2787,7 @@ fn replay_wal_into_engine(
         // double-insert. v5.3.2 physically truncates the WAL file up to the same offset for disk
         // reclaim; v5.3.1 only optimises replay time.
         let baseline_usize = usize::try_from(manifest_wal_baseline).unwrap_or(usize::MAX);
-        // Where `bytes` starts inside the file once the drain below has
-        // run: what the cut at the end has to add back.
+        // where `bytes` starts inside the file once the drain below has run
         let replay_from = if baseline_usize > 0 && baseline_usize <= bytes.len() {
             baseline_usize
         } else {
@@ -2802,12 +2801,8 @@ fn replay_wal_into_engine(
             );
             bytes.drain(..baseline_usize);
         } else if baseline_usize > bytes.len() {
-            // Manifest baseline is past EOF — the WAL file shrank between checkpoint write and this
-            // boot. Defensive fallback: replay the whole file. Data isn't lost, just re-applied
-            // (and the auto-rollback at end-of-WAL handles any mid-TX leftover).
-            // 9.2.0 — a checkpoint that stopped after starting the new file leaves exactly this
-            // (see `perform_checkpoint`); the manifest is rewritten once recovery is done, before
-            // the file can grow past the stale baseline.
+            // A checkpoint that stopped after starting the new file (see `perform_checkpoint`); the
+            // manifest is rewritten once recovery is done, before the file grows past the baseline.
             baseline_past_end = true;
             eprintln!(
                 "spg-server: manifest WAL baseline {manifest_wal_baseline} exceeds file size {}; \
@@ -2823,11 +2818,16 @@ fn replay_wal_into_engine(
         let replay = if follower {
             numbering::refuse_followed(&bytes, p)?;
             replay_state.origin = origin();
-            crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?
+            let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?;
+            let end = replay_from + replay.valid_bytes;
+            replication::follow_sessions::after_skip(p, replay_from, end)?;
+            replay
         } else {
             let mut state = crate::wal_session::ReplayState::default();
             (state.writer, state.origin) = (numbering::Writer::tracked(), origin());
             let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut state)?;
+            let end = replay_from + replay.valid_bytes;
+            replication::follow_sessions::keep(p, engine, &state, end)?;
             // whatever the log left open ended with the process that wrote it
             state.finish(engine);
             // a checkpoint now would cut the tail PITR holds back
@@ -2857,10 +2857,9 @@ fn replay_wal_into_engine(
             f.set_len(keep as u64)?;
             f.sync_all()?;
         }
-        // 9.2.0 — and where the records end, at the zeros written ahead of
-        // them (`wal_file::WalFile::append`): they are not records, and
-        // the next write lands where they begin. Held-back PITR records
-        // stay; only the zeros after them go.
+        // 9.2.0 — and where the records end, at the zeros written ahead of them
+        // (`wal_file::WalFile::append`), where the next write lands. Held-back
+        // PITR records stay; only the zeros after them go.
         let content = fs::read(p)?;
         let end = crate::wal::records_end(&content);
         if end < content.len() && crate::wal::zeros_from(&content, end) {
@@ -2874,6 +2873,7 @@ fn replay_wal_into_engine(
             p.display()
         );
         if follower {
+            replication::follow_log::section().clone_from(replay_state.mapped());
             return Ok(Recovered {
                 follower_replay: Some(replay_state),
                 folded_to: None,
@@ -2894,8 +2894,7 @@ fn replay_wal_into_engine(
             replayed_older,
         });
     } else if let Some(p) = wal_path {
-        // Create empty WAL file ahead of time so OpenOptions::append
-        // (open_wal_for_append) doesn't need a `create(true)` branch.
+        // so that open_wal_for_append needs no `create(true)` branch
         fs::write(p, b"")?;
         eprintln!("spg-server: started fresh WAL at {}", p.display());
     }

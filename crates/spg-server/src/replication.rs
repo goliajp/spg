@@ -65,7 +65,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::ServerState;
 
 mod filter;
+pub(crate) mod follow_log;
+pub(crate) mod follow_sessions;
+mod follower_exit;
 mod initial_sync;
+pub(crate) mod position;
 use filter::build_publication_filter;
 pub(crate) use filter::{CatalogTables, PublicationFilter};
 
@@ -882,63 +886,6 @@ enum Protocol {
 /// lock is held only long enough to serialize the catalog and read
 /// the WAL file size; the network send happens after release so a
 /// slow follower can't block writers.
-/// v6.0.x — sidecar `.applied_pos` file living next to the
-/// follower's WAL. Holds 8 bytes LE = the master-WAL position
-/// up to which the follower has applied records. Read at
-/// `follow_once` entry to seed the in-memory atomic on a fresh
-/// process; written atomically (temp + rename) after each frame's
-/// apply batch.
-fn applied_pos_sidecar_path(wal_path: &Path) -> PathBuf {
-    let mut name = wal_path
-        .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
-    name.push(".applied_pos");
-    wal_path
-        .parent()
-        .map_or_else(|| PathBuf::from(&name), |p| p.join(&name))
-}
-
-fn applied_pos_sidecar_tmp_path(wal_path: &Path) -> PathBuf {
-    let mut name = wal_path
-        .file_name()
-        .map(std::ffi::OsStr::to_os_string)
-        .unwrap_or_default();
-    name.push(".applied_pos.tmp");
-    wal_path
-        .parent()
-        .map_or_else(|| PathBuf::from(&name), |p| p.join(&name))
-}
-
-fn read_applied_pos_sidecar(wal_path: &Path) -> Option<u64> {
-    let bytes = std::fs::read(applied_pos_sidecar_path(wal_path)).ok()?;
-    let arr: [u8; 8] = bytes.as_slice().try_into().ok()?;
-    Some(u64::from_le_bytes(arr))
-}
-
-fn write_applied_pos_sidecar(wal_path: &Path, pos: u64) -> std::io::Result<()> {
-    let tmp = applied_pos_sidecar_tmp_path(wal_path);
-    let dst = applied_pos_sidecar_path(wal_path);
-    // v7.39 (round 147, durable-rename audit) — fsync the position bytes and
-    // the directory entry; a torn/lost sidecar would rewind the follower's
-    // applied position on restart.
-    {
-        use std::io::Write;
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(&pos.to_le_bytes())?;
-        f.sync_all()?;
-    }
-    // POSIX rename within the same directory is atomic; Windows
-    // tolerates this too. Either both files coexist briefly or only
-    // `dst` does — no corrupted intermediate state visible to a
-    // restarting follower reader.
-    std::fs::rename(&tmp, &dst)?;
-    if let Some(dir) = dst.parent() {
-        crate::fsync_dir(dir);
-    }
-    Ok(())
-}
-
 /// The snapshot, the WAL position it pairs with, and the records the log
 /// after that position needs in front of it (`handoff_preamble`), taken
 /// under one engine lock.
@@ -1135,62 +1082,17 @@ fn follow_once(
     let mut stream = TcpStream::connect(master_addr)?;
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
 
-    // v6.0.5+: start_offset is a position in MASTER's WAL file
-    // (master `f.seek(SeekFrom::Start(start_offset))`), not a count
-    // of bytes the follower has received locally. The right source
-    // of truth for "next master-WAL byte to ship" is the AtomicU64
-    // the apply loop maintains — and, for cross-process restart
-    // where the in-memory atomic is fresh-zero, the sidecar
-    // `.applied_pos` file written alongside the WAL. The sidecar
-    // is updated after every apply batch (within the FRAME_TYPE_WAL
-    // arm below), so on restart we recover the master-position from
-    // disk and seed the atomic before the handshake.
-    //
-    // Caveat (filed for a future sub-version): the sidecar write
-    // is NOT atomic with apply. If the process crashes between
-    // apply and sidecar update, on restart the sidecar will lag
-    // by ≤ one frame's records, master will re-send those, and
-    // the follower will re-apply them. Non-idempotent SQL (no-PK
-    // INSERTs) sees duplicate rows. Idempotent SQL (PK INSERTs,
-    // CREATE TABLE IF NOT EXISTS) is unaffected.
-    if state.lag_state.follower_applied_pos.load(Ordering::Acquire) == 0
-        && let Some(persisted) = read_applied_pos_sidecar(wal_path)
-        && persisted > 0
-    {
-        state
-            .lag_state
-            .follower_applied_pos
-            .store(persisted, Ordering::Release);
-    }
-    let stored_applied = state.lag_state.follower_applied_pos.load(Ordering::Acquire);
-    let start_offset: u64 = if db_path.exists() && stored_applied > 0 {
-        stored_applied
-    } else if db_path.exists() && wal_path.exists() {
-        // Last-ditch fallback for the very-rare case where the
-        // sidecar got lost but db + wal survived. Resume from
-        // local WAL length; works only when master's wal_position
-        // was 0 at the first handshake. Otherwise master will
-        // seek mid-record and the drain loop will misalign — the
-        // exact v6.0.5 bug we just fixed. Logged loud so ops can
-        // spot it.
-        let n = std::fs::metadata(wal_path).map_or(0, |m| m.len());
-        if n > 0 {
-            eprintln!(
-                "spg-server: follower sidecar .applied_pos missing — \
-                 falling back to wal length {n}; this is byte-exact \
-                 only if master's wal_position was 0 at first handshake"
-            );
-        }
-        n
-    } else {
-        0
+    // 9.2.0 — the primary's records go into this server's WAL through the
+    // one writer it has (`wal_file::WalFile`), which knows where the
+    // records end: a second handle appending behind its back left that
+    // end where it was, and a subscriber streaming from this follower saw
+    // nothing.
+    let Some(wal) = state.wal.as_ref() else {
+        return Err(std::io::Error::other("a follower needs a WAL"));
     };
+    follow_sessions::take_up(state, wal, wal_path, replay)?;
+    let start_offset = follow_log::start_offset(wal, db_path, wal_path)?;
 
-    // v4.36: always negotiate v2. Old masters reject v2 magic with
-    // "bad replication magic" → caller retries via run_follower's
-    // reconnect loop. The expected upgrade path is master-before-
-    // follower (deploy v4.36 to the primary first); old v4.x clients
-    // keep working via v1 magic on the master side.
     let mut hs = Vec::with_capacity(16);
     hs.extend_from_slice(MAGIC_V3);
     hs.extend_from_slice(&start_offset.to_le_bytes());
@@ -1204,75 +1106,15 @@ fn follow_once(
 
     let mut applied_offset = start_offset;
     if snap_len > 0 {
-        // Receive snapshot.
-        let mut snap = vec![
-            0u8;
-            usize::try_from(snap_len).map_err(|_| {
-                std::io::Error::other("snapshot length exceeds usize range")
-            })?
-        ];
-        stream.read_exact(&mut snap)?;
-        std::fs::write(db_path, &snap)?;
-        // Receive starting WAL position; pre-allocate the wal file
-        // (we don't need its content — the master streams it).
-        let mut pos_buf = [0u8; 8];
-        stream.read_exact(&mut pos_buf)?;
-        applied_offset = u64::from_le_bytes(pos_buf);
-        // 9.2.0 — the records the log after that position needs in front
-        // of it: the primary's open transactions so far and their
-        // sessions. They start this follower's own WAL, so its recovery
-        // replays them too.
-        let mut len_buf = [0u8; 8];
-        stream.read_exact(&mut len_buf)?;
-        let mut preamble = vec![
-            0u8;
-            usize::try_from(u64::from_le_bytes(len_buf)).map_err(|_| {
-                std::io::Error::other("preamble length exceeds usize range")
-            })?
-        ];
-        stream.read_exact(&mut preamble)?;
-        if let Some(wal) = state.wal.as_ref() {
-            wal.lock()
-                .map_err(|_| std::io::Error::other("wal mutex poisoned"))?
-                .reset_to(&preamble)?;
-        }
-        // Load the snapshot into the engine. 9.2.0 — into the one the
-        // server set up, not a new one (see `Engine::install_snapshot`).
-        let mut g = crate::handles::write(state)
-            .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-        g.install_snapshot(&snap)
-            .map_err(|e| std::io::Error::other(format!("follower restore from snapshot: {e}")))?;
-        // A fresh snapshot replaces the data, and with it every
-        // transaction the engine had open.
-        *replay = crate::wal_session::ReplayState::for_follower();
-        crate::wal_session::apply_records(&preamble, &mut g, replay)?;
-    }
-    state
-        .lag_state
-        .follower_applied_pos
-        .store(applied_offset, Ordering::Release);
-    // v6.0.x: persist the post-snapshot applied_pos so that even a
-    // restart immediately after the initial handshake (before any
-    // tail frames arrive) recovers without a full re-snapshot.
-    if let Err(e) = write_applied_pos_sidecar(wal_path, applied_offset) {
-        eprintln!(
-            "spg-server: follower sidecar write failed at handshake offset {applied_offset}: {e}"
-        );
+        let copy = follow_log::Copy::receive(&mut stream, snap_len)?;
+        applied_offset = copy.pos;
+        copy.install(state, wal, (db_path, wal_path), start_offset, replay)?;
+    } else {
+        follow_log::go_on(state, wal, wal_path, applied_offset)?;
     }
 
-    // Tail: parse [u8 type][u32 len][payload] frames. WAL chunks
-    // feed the existing record accumulator; status frames update
-    // lag_state. The frame loop never errors on a status drop —
-    // status is advisory — but any malformed framing kills the
-    // connection so the reconnect loop can resync.
-    // 9.2.0 — the primary's records go into this server's WAL through the
-    // one writer it has (`wal_file::WalFile`), which knows where the
-    // records end: a second handle appending behind its back left that
-    // end where it was, and a subscriber streaming from this follower saw
-    // nothing.
-    let Some(wal) = state.wal.as_ref() else {
-        return Err(std::io::Error::other("a follower needs a WAL"));
-    };
+    // Tail: parse [u8 type][u32 len][payload] frames. Any malformed
+    // framing kills the connection so the reconnect loop can resync.
     let mut pending: Vec<u8> = Vec::with_capacity(4096);
     // v6.7.5 — per-segment chunk assembly state. Populated by
     // `FRAME_TYPE_SEGMENT_FILE_CHUNK` frames; drained + committed
@@ -1304,125 +1146,15 @@ fn follow_once(
                     commit_received_segment(chunk.segment_id, committed_bytes, db_path, state)?;
                 }
             }
-            FRAME_TYPE_WAL => {
-                {
-                    let mut w = wal
-                        .lock()
-                        .map_err(|_| std::io::Error::other("wal mutex poisoned"))?;
-                    w.append(&payload)?;
-                    w.file().sync_data()?;
-                }
-                pending.extend_from_slice(&payload);
-                // Drain complete records. Three on-disk formats coexist
-                // (same shape `replay_wal_bytes` accepts at startup):
-                //   v1 (≤v4.36): 4-byte len, no CRC, bit 31 = 0.
-                //   v2 (v4.37+): 4-byte (len|0x8000_0000) + 4-byte
-                //                CRC over payload, bit 31 = 1, bit 30 = 0.
-                //   v3 (v4.41+): 4-byte (len|0xC000_0000) + 4-byte CRC
-                //                over [type||payload] + 1-byte type,
-                //                bit 31 = 1, bit 30 = 1. `len` counts
-                //                payload, not the type byte.
-                // The sentinel bits distinguish all three so a follower
-                // streams mixed-format WAL cleanly through a mid-upgrade.
-                let mut cur = 0usize;
-                loop {
-                    if pending.len() - cur < 4 {
-                        break;
-                    }
-                    let len_bytes: [u8; 4] = pending[cur..cur + 4].try_into().unwrap();
-                    let raw_len = u32::from_le_bytes(len_bytes);
-                    let is_v2 = raw_len & crate::WAL_V2_SENTINEL != 0;
-                    let is_v3 = is_v2 && (raw_len & crate::WAL_V3_FLAG != 0);
-                    let len_mask = if is_v3 {
-                        !(crate::WAL_V2_SENTINEL | crate::WAL_V3_FLAG)
-                    } else {
-                        !crate::WAL_V2_SENTINEL
-                    };
-                    let rec_len = (raw_len & len_mask) as usize;
-                    // v1 = 4-byte header; v2 = 4+4; v3 = 4+4+1 (type byte).
-                    let header_len = if is_v3 {
-                        9
-                    } else if is_v2 {
-                        8
-                    } else {
-                        4
-                    };
-                    if pending.len() - cur < header_len + rec_len {
-                        break;
-                    }
-                    let payload_off = cur + header_len;
-                    let sql_bytes = &pending[payload_off..payload_off + rec_len];
-                    if is_v2 {
-                        let expected =
-                            u32::from_le_bytes(pending[cur + 4..cur + 8].try_into().unwrap());
-                        let actual = if is_v3 {
-                            // v3 CRC covers `[type byte || payload]`.
-                            let type_byte = pending[cur + 8];
-                            let mut buf = Vec::with_capacity(1 + sql_bytes.len());
-                            buf.push(type_byte);
-                            buf.extend_from_slice(sql_bytes);
-                            spg_crypto::crc32::crc32(&buf)
-                        } else {
-                            spg_crypto::crc32::crc32(sql_bytes)
-                        };
-                        if actual != expected {
-                            return Err(std::io::Error::other(format!(
-                                "replicated WAL CRC mismatch at follower offset {} (expected={expected:#010x}, computed={actual:#010x}, payload_len={rec_len})",
-                                applied_offset.saturating_add(cur as u64)
-                            )));
-                        }
-                    }
-                    // 9.2.0 — applied by recovery's own dispatcher, with
-                    // the sessions and transactions the records name. This
-                    // loop had its own: it knew two record kinds (a MySQL
-                    // session's write, a compressed statement or an async
-                    // commit's durability marker stopped replication), and
-                    // it applied everything on one session, so a
-                    // follower replayed the interleaving defects recovery
-                    // had.
-                    {
-                        let mut eng = crate::handles::write(state)
-                            .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-                        let at = usize::try_from(applied_offset.saturating_add(cur as u64))
-                            .unwrap_or(usize::MAX);
-                        if is_v3 {
-                            crate::wal::dispatch_v3_record(
-                                pending[cur + 8],
-                                sql_bytes,
-                                at,
-                                &mut eng,
-                                replay,
-                            )?;
-                        } else {
-                            let sql = core::str::from_utf8(sql_bytes).map_err(|_| {
-                                std::io::Error::other("non-UTF-8 SQL in replicated WAL record")
-                            })?;
-                            replay.apply(&mut eng, sql, at, false)?;
-                        }
-                    }
-                    cur += header_len + rec_len;
-                    applied_offset = applied_offset.saturating_add((header_len + rec_len) as u64);
-                }
-                if cur > 0 {
-                    pending.drain(0..cur);
-                }
-                state
-                    .lag_state
-                    .follower_applied_pos
-                    .store(applied_offset, Ordering::Release);
-                // v6.0.x: persist applied_pos to sidecar so cross-
-                // process restart resumes from the right master-WAL
-                // byte without going through a fresh snapshot. One
-                // sidecar write per frame's apply batch keeps the
-                // disk-cost amortised; the apply / sidecar gap is
-                // bounded by the bytes in `pending` after the drain
-                // (which is ≤ one record header + payload).
-                if let Err(e) = write_applied_pos_sidecar(wal_path, applied_offset) {
-                    eprintln!(
-                        "spg-server: follower sidecar write failed at offset {applied_offset}: {e}"
-                    );
-                }
-            }
+            FRAME_TYPE_WAL => follow_log::take_frame(
+                state,
+                wal,
+                wal_path,
+                &payload,
+                &mut pending,
+                &mut applied_offset,
+                replay,
+            )?,
             FRAME_TYPE_STATUS if payload.len() == 16 => {
                 let primary_pos = u64::from_le_bytes(payload[..8].try_into().unwrap());
                 let wall_time_us = u64::from_le_bytes(payload[8..].try_into().unwrap());

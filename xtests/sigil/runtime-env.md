@@ -69,6 +69,9 @@
 | `SPG_FAIL_FSYNC_AT` | `crates/spg-server/src/main.rs:1702` | yes |
 | `SPG_CHAOS_FSYNC_DELAY_US` | `crates/spg-server/src/main.rs:2467` | yes |
 | `SPG_CHAOS_CHECKPOINT_EXIT_AFTER` | `crates/spg-server/src/main.rs:2511` | yes |
+| `SPG_CHAOS_FOLLOWER_EXIT_AT` | `crates/spg-server/src/replication/follower_exit.rs:75` | yes |
+| `SPG_CHAOS_FOLLOWER_FAIL_AT` | `crates/spg-server/src/replication/follower_exit.rs:76` | yes |
+| `SPG_CHAOS_FOLLOWER_HOLD_AT` | `crates/spg-server/src/replication/follower_exit.rs:77` | yes |
 | `SPG_CHAOS_SUBSCRIPTION_EXIT_AFTER_SYNC` | `crates/spg-server/src/replication/initial_sync.rs:336` | yes |
 | `SPG_FAIL_WAL_QUOTA_BYTES` | `crates/spg-server/src/main.rs:1699` | yes |
 | `SPG_FAULT_RECOVERY_PAUSE_MS` | `crates/spg-server/src/wal.rs:1323` | yes |

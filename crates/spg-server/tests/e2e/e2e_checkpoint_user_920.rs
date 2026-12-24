@@ -73,7 +73,7 @@ fn snapshot(dir: &Path) -> Vec<u8> {
     std::fs::read(dir.join("d.spgdb")).expect("snapshot")
 }
 
-fn manifest(dir: &Path) -> CatalogManifest {
+pub(crate) fn manifest(dir: &Path) -> CatalogManifest {
     let bytes = std::fs::read(manifest_path(&dir.join("d.spgdb"))).expect("manifest");
     CatalogManifest::deserialize(&bytes).expect("manifest parses")
 }

@@ -447,7 +447,10 @@ mod e2e_flusher;
 mod e2e_flusher_idle_gate_round176;
 mod e2e_folded_constant_types_920;
 mod e2e_follower_920;
+mod e2e_follower_position_920;
 mod e2e_follower_read_only_920;
+mod e2e_follower_sessions_920;
+mod e2e_follower_stops_920;
 mod e2e_fraction_rounding_920;
 #[allow(
     clippy::cast_possible_truncation,

@@ -28,6 +28,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::ServerState;
+use crate::replication::position;
+
+pub(crate) mod followed;
 
 /// 9.2.0 — the first record of a WAL file a checkpoint started: the LSN
 /// the file's records begin at (`[u64 LE]`). Meaningful only as a
@@ -61,6 +64,7 @@ const PREALLOCATE_BYTES: u64 = 1 << 20;
 /// The WAL file the server appends to, and where its bytes sit in the
 /// LSN space.
 pub(crate) struct WalFile {
+    path: PathBuf,
     file: File,
     /// LSN = file offset + `base` (wrapping: a file whose header is
     /// longer than its origin has a "negative" base).
@@ -69,6 +73,11 @@ pub(crate) struct WalFile {
     /// Where the records end; the file is zeros from here to `allocated`.
     end: u64,
     allocated: u64,
+    /// `(P0, L0)`: from LSN `L0` to the end, these are the bytes the
+    /// followed primary's log has from `P0` on. Every way to change the log
+    /// keeps that true or ends the pair, so the two never disagree about
+    /// how much of the primary's log is here.
+    followed: Option<(u64, u64)>,
 }
 
 impl WalFile {
@@ -81,13 +90,16 @@ impl WalFile {
             .write(true)
             .open(path)?;
         let len = file.metadata()?.len();
-        let wal = Self {
+        let mut wal = Self {
+            path: path.to_path_buf(),
             file,
             base: origin.wrapping_sub(header_len),
             header_len,
             end: len,
             allocated: len,
+            followed: None,
         };
+        wal.take_up_pair()?;
         wal.publish();
         Ok(wal)
     }
@@ -134,6 +146,11 @@ impl WalFile {
     /// write leaves the end where it was, so the next write lands over
     /// whatever part of it reached the file.
     pub(crate) fn append(&mut self, bytes: &[u8]) -> std::io::Result<u64> {
+        self.end_followed()?;
+        self.write(bytes)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<u64> {
         use std::os::unix::fs::FileExt;
         let at = self.end;
         let need = at + bytes.len() as u64;
@@ -153,6 +170,7 @@ impl WalFile {
     /// Make the file hold exactly `records` (a follower starting over from
     /// its primary's snapshot: its log starts again with them).
     pub(crate) fn reset_to(&mut self, records: &[u8]) -> std::io::Result<()> {
+        self.end_followed()?;
         self.file.set_len(0)?;
         self.end = 0;
         self.allocated = 0;
@@ -167,38 +185,75 @@ impl WalFile {
     /// failed fsync: they are not durable and must not come back at
     /// recovery).
     pub(crate) fn cut(&mut self, offset: u64) -> std::io::Result<()> {
+        let base_cut = self.followed.filter(|(_, l0)| self.lsn_at(offset) < *l0);
+        if let Some((p0, _)) = base_cut {
+            position::write_applied(&self.path, p0)?;
+        }
         self.file.set_len(offset)?;
         self.end = offset;
         self.allocated = offset;
         WAL_END_LSN.store(self.end_lsn(), Ordering::Release);
+        if base_cut.is_some() {
+            // until here the pair describes a log this long or longer
+            self.file.sync_data()?;
+            position::remove_pair(&self.path)?;
+            self.followed = None;
+        }
         Ok(())
     }
 
     /// Replace the file at `path` with an empty one that starts at LSN
-    /// `origin`: written beside it, synced, renamed over it, the
-    /// directory synced. Readers holding the old file keep it.
+    /// `origin`. Readers holding the old file keep it.
     pub(crate) fn start_new_file(&mut self, path: &Path, origin: u64) -> std::io::Result<()> {
-        let header = encode_origin(origin)?;
-        let next = sibling(path, ".next");
-        {
-            let mut f = File::create(&next)?;
-            f.write_all(&header)?;
-            f.sync_all()?;
-        }
-        std::fs::rename(&next, path)?;
+        let next = NextFile::write(path, origin)?;
+        self.end_followed()?;
+        self.take_next_file(path, next)
+    }
+
+    /// Rename `next` over the file at `path`, and go on in it. An error
+    /// leaves this log as it was.
+    pub(crate) fn take_next_file(&mut self, path: &Path, next: NextFile) -> std::io::Result<()> {
+        std::fs::rename(&next.path, path)?;
         if let Some(dir) = path.parent() {
             crate::fsync_dir(dir);
         }
-        self.file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)?;
-        self.header_len = header.len() as u64;
-        self.base = origin.wrapping_sub(self.header_len);
+        self.file = next.file;
+        self.header_len = next.header_len;
+        self.base = next.origin.wrapping_sub(self.header_len);
         self.end = self.header_len;
         self.allocated = self.header_len;
         self.publish();
         Ok(())
+    }
+}
+
+/// The file a checkpoint puts in the log's place: beside it, synced.
+pub(crate) struct NextFile {
+    path: PathBuf,
+    file: File,
+    header_len: u64,
+    origin: u64,
+}
+
+impl NextFile {
+    pub(crate) fn write(wal_path: &Path, origin: u64) -> std::io::Result<Self> {
+        let header = encode_origin(origin)?;
+        let path = sibling(wal_path, ".next");
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)?;
+        file.write_all(&header)?;
+        file.sync_all()?;
+        let header_len = header.len() as u64;
+        Ok(Self {
+            path,
+            file,
+            header_len,
+            origin,
+        })
     }
 }
 

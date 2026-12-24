@@ -283,6 +283,9 @@ name. No shipped code path reads any of them.
 | `SPG_FAIL_FSYNC_AT` / `SPG_FAIL_AUDIT_AT` | unset | Fail the Nth fsync or audit append. Used by the crash matrix; they are named here because a deployer can set them, which makes them part of the interface. |
 | `SPG_CHAOS_FSYNC_DELAY_US` | unset | Every client-path WAL fsync takes this many µs longer. Test-only: lets the group-commit pin run on a tmpfs test directory, where fsync costs nothing. |
 | `SPG_CHAOS_CHECKPOINT_EXIT_AFTER` | unset | A checkpoint ends the process right after step N (1 manifest, 2 snapshot, 3 new WAL file). Test-only: the crash-during-checkpoint pin. |
+| `SPG_CHAOS_FOLLOWER_EXIT_AT` | unset | `<place>:<n>`: a follower ends its process the n-th time it gets to `snapshot`, `reset`, `installed`, `frame`, `synced`, `logged`, `record`, `applied` or `newfile`. Test-only: the follower crash pins. |
+| `SPG_CHAOS_FOLLOWER_FAIL_AT` | unset | `<place>:<n>`: the same places, with an error instead of an exit, once. Test-only: a frame that cannot be logged or applied. |
+| `SPG_CHAOS_FOLLOWER_HOLD_AT` | unset | `<place>:<n>:<file>`: the follower creates `<file>.reached` there and waits while `<file>` exists. Test-only: a checkpoint while a frame is on its way. |
 
 ## Discovery
 

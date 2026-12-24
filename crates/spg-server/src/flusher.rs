@@ -152,6 +152,10 @@ fn run(state: &ServerState, config: FlusherConfig) {
             continue;
         }
         last_tick = Instant::now();
+        // a follower's log is its primary's, with that one's own markers
+        if crate::handles::is_follower(state) {
+            continue;
+        }
         // r176 — idle gate: skip the marker + fsync when the WAL has
         // not grown past the last marker. An idle (or currently
         // sync-only) server must not burn a continuous fsync duty

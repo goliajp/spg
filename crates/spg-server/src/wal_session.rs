@@ -159,7 +159,6 @@ pub(crate) struct ReplayState {
     /// [`foreign_session`].
     foreign: bool,
     /// The log's session ids and the sessions they got here.
-    ///
     /// Two publishers' sessions with the same id are two here, so that a unit
     /// of one leaves the other its search path.
     mapped: BTreeMap<u32, u32>,
@@ -376,7 +375,7 @@ impl ReplayState {
         sql: &str,
         mysql: bool,
     ) -> Result<spg_engine::QueryResult, spg_engine::EngineError> {
-        let volatiles = self.volatiles.take();
+        let (volatiles, commit_limit) = (self.volatiles.take(), self.commit_limit.take());
         let session_reads = core::mem::take(&mut self.session_reads);
         let older = self.writer.older();
         self.writer.replayed_older |= older;
@@ -388,6 +387,7 @@ impl ReplayState {
             Some((session, in_tx)) => {
                 // the rest of a quarantined transaction is not applied
                 if in_tx && self.quarantined.contains(&session) {
+                    self.forget_prefix();
                     if crate::wal_tx_edge(sql) != crate::TxEdge::Neither {
                         self.quarantined.remove(&session);
                     }
@@ -409,7 +409,7 @@ impl ReplayState {
         spg_engine::replay_wall_readings(core::mem::take(&mut self.wall));
         spg_engine::replay_session_reads(&session_reads)
             .map_err(spg_engine::EngineError::Storage)?;
-        engine.set_replay_commit_limit(self.commit_limit.take());
+        engine.set_replay_commit_limit(commit_limit);
         // it committed where it first ran, perhaps under a build that refused less
         let outcome = spg_engine::replaying_committed(|| match (tx, volatiles) {
             (Some(tx), Some(inputs)) => engine.replay_statement_in(tx, inputs, sql),

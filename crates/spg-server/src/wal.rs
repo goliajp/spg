@@ -19,6 +19,7 @@ use spg_engine::{Engine, QueryResult};
 
 use crate::ServerState;
 use crate::observability;
+use crate::replication::follow_log::is_statement_prefix;
 
 /// WAL record format (sentinel-bit framing across versions):
 ///   v1 (≤ v4.36): `[u32 LE len][len bytes]`                                bit 31 = 0
@@ -1378,16 +1379,14 @@ pub(crate) fn replay_wal_bytes_with(
     engine: &mut Engine,
     state: &mut crate::wal_session::ReplayState,
 ) -> std::io::Result<WalReplay> {
-    // r1055 (7.38 S3.4) — widen the kill window deterministically: a
-    // crash-during-recovery test needs recovery to take long enough
-    // to be killed IN, and a sleep per applied frame is the honest
-    // way to get there without racing. Registered in the sigil index;
-    // absent in production environments, zero cost.
+    // r1055 (7.38 S3.4) — a crash-during-recovery test needs recovery to
+    // take long enough to be killed in: a sleep per applied frame does it
+    // without a race.
     let pause_ms: u64 = std::env::var("SPG_FAULT_RECOVERY_PAUSE_MS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let mut cur = 0;
+    let (mut cur, mut whole) = (0, 0);
     let mut applied = 0usize;
     while cur < bytes.len() {
         if zeros_from(bytes, cur) {
@@ -1491,9 +1490,7 @@ pub(crate) fn replay_wal_bytes_with(
                         "WAL CRC mismatch at offset {frame_off} (expected={expected:#010x}, computed={actual:#010x}, payload_len={len}) — readable records follow it, so this is damage INSIDE the log, not a torn tail; refusing to replay"
                     )));
                 }
-                //
-                // Loud, and it says what it is dropping: this is the
-                // one place a WAL byte is ever discarded.
+                // Loud, and it says what it is dropping.
                 eprintln!(
                     "spg-server: WAL CRC mismatch at offset {frame_off} \
                      (expected={expected:#010x}, computed={actual:#010x}, payload_len={len}) \
@@ -1519,6 +1516,9 @@ pub(crate) fn replay_wal_bytes_with(
             true
         };
         cur += len;
+        if !is_statement_prefix(v3_type_tag) {
+            whole = cur;
+        }
         if count_as_applied {
             applied += 1;
             if pause_ms > 0 {
@@ -1530,7 +1530,7 @@ pub(crate) fn replay_wal_bytes_with(
     // to the start of the record it could not read.
     Ok(WalReplay {
         applied,
-        valid_bytes: cur,
+        valid_bytes: state.end_whole(whole, cur),
     })
 }
 
