@@ -111,7 +111,8 @@ impl Engine {
         let want = limit.map(|n| n.saturating_add(offset));
         // 9.2.0 — a run after a wait takes only the rows its first run
         // matched (`epq`); the others are left out of the SELECT too.
-        if let Some(epq) = self.epq_rows() {
+        let pick = self.host_pick();
+        if let Some(epq) = self.epq_rows(pick, table) {
             let mut kept: alloc::vec::Vec<usize> = picked.iter().map(|p| p.0).collect();
             epq.retain(table, &mut kept, |i| *i);
             let kept: alloc::collections::BTreeSet<usize> = kept.into_iter().collect();
@@ -145,7 +146,7 @@ impl Engine {
                 // including the one whose COMMIT frees this row.
                 LockOutcome::WouldBlock { .. } => {
                     let e = crate::EngineError::LockWouldBlock;
-                    self.note_epq_rows(&tname, p.qualified, matched, &e);
+                    self.note_epq_rows(pick, &tname, p.qualified, matched, &e);
                     return Err(e);
                 }
                 // v7.39 (round 300) — the detector NAMES a victim, and
@@ -159,7 +160,7 @@ impl Engine {
                 }
                 LockOutcome::Deadlock { .. } => {
                     let e = crate::EngineError::LockWouldBlock;
-                    self.note_epq_rows(&tname, p.qualified, matched, &e);
+                    self.note_epq_rows(pick, &tname, p.qualified, matched, &e);
                     return Err(e);
                 }
             }

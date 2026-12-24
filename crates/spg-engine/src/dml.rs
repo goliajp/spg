@@ -915,18 +915,15 @@ impl Engine {
         planned.sort_by_key(|(i, _)| *i);
         // 9.2.0 — a run after a wait keeps only the rows its first run
         // matched, at their newest version (`epq`).
-        if self.epq_rows().is_some()
-            && let Some(t) = self
-                .active_catalog()
-                .get_written(&stmt.table, stmt.table_qualified)
-        {
-            self.epq_retain(t, &mut planned, |(p, _)| *p);
-        }
+        let pick = self.host_pick();
         let own = (self.stmt_read_view.is_some()).then(|| self.writer_version_for_current_stmt());
         if let Some(t) = self
             .active_catalog()
             .get_written(&stmt.table, stmt.table_qualified)
         {
+            if let Some(epq) = self.epq_rows(pick, t) {
+                epq.retain(t, &mut planned, |(p, _)| *p);
+            }
             planned.retain(|(p, _)| !crate::read_view::changed_here(t, *p, own));
         }
         bent.keep(&planned);
@@ -960,7 +957,7 @@ impl Engine {
             };
             let mut w = update_rows::Written::default();
             self.update_by_row(
-                &t,
+                (&t, pick),
                 (&set, &sess, view_check.as_ref()),
                 planned,
                 &how,
@@ -998,7 +995,7 @@ impl Engine {
         let inplace = self.mvcc_inplace();
         let v = self.writer_version_for_current_stmt();
         let positions = planned.iter().map(|(pos, _)| *pos);
-        let target = (stmt.table.as_str(), stmt.table_qualified);
+        let target = (stmt.table.as_str(), stmt.table_qualified, pick);
         self.lock_targets(target, positions, crate::locks::LockMode::NoKeyUpdate, v)?;
         (self.sess_mut().mysql_stmt_warnings).splice(warned..warned, bent.all());
         // 9.0.3 — the function scope an expression index may call, read
@@ -1420,9 +1417,6 @@ impl Engine {
         } else {
             None
         };
-        // 9.2.0 — the rows a first run matched, if this is a run after a
-        // wait (`epq`); put back once the scan below lets go of `self`.
-        let epq = self.take_epq_rows();
         // v7.39 (round 524) — with the session: `DELETE … WHERE
         // current_setting('app.tenant') = …` matched nothing.
         let sess = self.dml_session_for(&stmt.table, stmt.table_qualified);
@@ -1505,7 +1499,8 @@ impl Engine {
         // 9.2.0 — a run after a wait keeps only the rows its first run
         // matched, at their newest version (`epq`).
         let mut candidate_positions = candidate_positions;
-        if let Some(epq) = &epq {
+        let pick = self.host_pick();
+        if let Some(epq) = self.epq_rows(pick, table) {
             epq.retain(table, &mut candidate_positions, |p| *p);
         }
         for (loop_n, &i) in candidate_positions.iter().enumerate() {
@@ -1608,7 +1603,6 @@ impl Engine {
         // the copy shares every table: held while the table is written, the
         // write copied the table's schema and indexes first
         drop(cat_for_ctx);
-        self.put_epq_rows(epq);
         // BEFORE DELETE row triggers, ahead of the foreign keys' plan: a row
         // returned as NULL stays, and so do the rows it would cascade to
         let mut deferred_embedded: Vec<triggers::DeferredEmbeddedStmt> = Vec::new();
@@ -1623,7 +1617,7 @@ impl Engine {
                 cfg: trigger_session_cfg.as_deref(),
             };
             let (at, olds) = (&mut positions, &mut to_delete_rows);
-            by_row_deleted = self.delete_by_row(&t, &before_delete_triggers, at, olds)?;
+            by_row_deleted = self.delete_by_row((&t, pick), &before_delete_triggers, at, olds)?;
         }
         let fired = before_delete_triggers.iter().chain(&after_delete_triggers);
         let reader = self.reader_for(&stmt.table, fired.map(|(fd, ..)| fd));
@@ -1698,7 +1692,7 @@ impl Engine {
         // tuple locks on the targets before anything mutates, as UPDATE takes;
         // row by row, each row's were taken before it was written
         if !by_row {
-            let target = (stmt.table.as_str(), stmt.table_qualified);
+            let target = (stmt.table.as_str(), stmt.table_qualified, pick);
             let at = positions.iter().copied();
             self.lock_targets(target, at, crate::locks::LockMode::Exclusive, xmax)?;
         }

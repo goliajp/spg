@@ -107,3 +107,40 @@ fn a_waiter_follows_a_row_a_replayed_commit_updated() {
         );
     }
 }
+
+/// The session's next statement is its own again, not one of the body the
+/// panic left: it keeps to the rows it matched before it waited.
+#[test]
+fn a_statement_after_a_body_that_panicked_leaves_rows_committed_meanwhile() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let (mut a, mut b) = (root.connect(), root.connect());
+    for sql in [
+        "CREATE TABLE t (id int PRIMARY KEY, v int)",
+        "INSERT INTO t VALUES (0, 0), (1, 0)",
+    ] {
+        on(&mut a, 1, sql, AUTO).expect(sql);
+    }
+    let boom = "SELECT spg_injection_attach('planner_first_row_fetch', 'error:boom')";
+    on(&mut b, 2, boom, AUTO).unwrap();
+    let left = on(&mut b, 2, "DO $$BEGIN PERFORM id FROM t; END$$", AUTO);
+    assert!(matches!(left, Err(EngineError::Internal(_))), "{left:?}");
+    b.injection_store().detach("planner_first_row_fetch");
+    let ta = a.alloc_tx_id();
+    on(&mut a, 1, "BEGIN", ta).unwrap();
+    a.begin_row_redo(ta);
+    on(&mut a, 1, "UPDATE t SET v = v + 1 WHERE id = 0", ta).unwrap();
+    on(&mut a, 1, "INSERT INTO t VALUES (2, 0)", ta).unwrap();
+    let sql = "UPDATE t SET v = v + 100";
+    let first = on(&mut b, 2, sql, AUTO);
+    assert!(
+        matches!(first, Err(EngineError::LockWouldBlock)),
+        "{first:?}"
+    );
+    on(&mut a, 1, "COMMIT", ta).unwrap();
+    on(&mut b, 2, sql, AUTO).unwrap();
+    assert_eq!(
+        cells(&mut b, "SELECT id, v FROM t ORDER BY id"),
+        "0:101,1:100,2:0"
+    );
+}

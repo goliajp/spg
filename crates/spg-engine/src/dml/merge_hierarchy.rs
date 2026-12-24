@@ -173,7 +173,7 @@ impl Engine {
             crate::bind_names::key_sql(&root)
         );
         let stmt = spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?;
-        self.dispatch_stmt_inner(stmt, CancelToken::none())
+        self.run_inside(|e| e.dispatch_stmt_inner(stmt, CancelToken::none()))
             .map(|_| ())
     }
 

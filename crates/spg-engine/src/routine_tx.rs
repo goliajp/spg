@@ -132,13 +132,18 @@ impl Engine {
 
     /// How deep in bodies and triggers the session is, for
     /// [`Self::set_body_depths`] to put back after a panic unwound out of them.
-    pub(crate) fn body_depths(&self) -> (u32, u32, u32) {
+    pub(crate) fn body_depths(&self) -> (u32, u32, u32, u32) {
         let s = self.sess();
         let triggers = s.trigger_depth.load(core::sync::atomic::Ordering::Relaxed);
-        (s.routine_depth, s.routine_tx.atomic_depth, triggers)
+        let (routines, atomic) = (s.routine_depth, s.routine_tx.atomic_depth);
+        (routines, atomic, triggers, self.epq.inside)
     }
 
-    pub(crate) fn set_body_depths(&mut self, (routines, atomic, triggers): (u32, u32, u32)) {
+    pub(crate) fn set_body_depths(
+        &mut self,
+        (routines, atomic, triggers, statements): (u32, u32, u32, u32),
+    ) {
+        self.epq.inside = statements;
         let s = self.sess_mut();
         s.routine_depth = routines;
         s.routine_tx.atomic_depth = atomic;

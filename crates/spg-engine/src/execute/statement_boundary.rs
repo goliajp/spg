@@ -12,6 +12,7 @@ impl Engine {
     ) -> Result<QueryResult, EngineError> {
         self.committed_row_changes = None;
         self.statement_undo = None;
+        let hosts = self.epq_statement_starts();
         self.pending_implicit_dependencies = None;
         // An autocommit statement's writer version is its own: the extended protocol's entry kept
         // the last statement's, so every autocommit statement a connection sent that way wrote
@@ -42,7 +43,9 @@ impl Engine {
         // last only while it waits to run again; asked here, where the
         // statement ends, not where a trigger's statement inside it does
         if !matches!(result, Err(EngineError::LockWouldBlock)) {
-            self.clear_epq();
+            if hosts {
+                self.clear_epq();
+            }
             self.end_waiting_statement();
         }
         self.commit_may_split = outer_commit_may_split;

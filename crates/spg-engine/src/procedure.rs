@@ -312,7 +312,7 @@ impl Engine {
             self.refuse_duplicate_names_in_body(&stmt)?;
             crate::routine_qualified::for_call(self.active_catalog(), &mut stmt, label, names);
             let ran = crate::substitute::substitute_arguments(&mut stmt, values, &routine)
-                .and_then(|()| self.execute_stmt_with_cancel(stmt, CancelToken::none()));
+                .and_then(|()| self.execute_inside(stmt, CancelToken::none()));
             if let Ok(r) = &ran {
                 last = Some(r.clone());
             }

@@ -147,7 +147,7 @@ impl Engine {
     ) -> Result<crate::QueryResult, EngineError> {
         Self::check_trigger_sql_depth(self.trigger_recursion_depth, function)?;
         self.trigger_recursion_depth += 1;
-        let res = self.reading_latest(|e| e.execute_stmt_with_cancel(stmt, cancel));
+        let res = self.reading_latest(|e| e.execute_inside(stmt, cancel));
         self.trigger_recursion_depth -= 1;
         res
     }

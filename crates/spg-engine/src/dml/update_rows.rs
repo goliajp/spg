@@ -60,7 +60,7 @@ impl Engine {
     /// and, in place, no other writer's stamp on them.
     pub(super) fn lock_targets(
         &mut self,
-        target: (&str, bool),
+        target: (&str, bool, crate::epq::HostPick),
         positions: impl IntoIterator<Item = usize> + Clone,
         mode: crate::locks::LockMode,
         version: u64,
@@ -73,7 +73,7 @@ impl Engine {
     /// only the ones being locked when it had to wait.
     pub(super) fn lock_targets_of(
         &mut self,
-        (name, qualified): (&str, bool),
+        (name, qualified, pick): (&str, bool, crate::epq::HostPick),
         positions: impl IntoIterator<Item = usize> + Clone,
         matched: impl IntoIterator<Item = usize>,
         mode: crate::locks::LockMode,
@@ -98,14 +98,14 @@ impl Engine {
                 if !dml_in_tx && !matches!(e, EngineError::LockWouldBlock) {
                     self.shared.locks.lock().release_all(who);
                 }
-                self.note_epq_rows(name, qualified, matched, &e);
+                self.note_epq_rows(pick, name, qualified, matched, &e);
                 return Err(e);
             }
         }
         if self.mvcc_inplace()
             && let Err(e) = self.targets_unstamped(name, qualified, positions, version)
         {
-            self.note_epq_rows(name, qualified, matched, &e);
+            self.note_epq_rows(pick, name, qualified, matched, &e);
             return Err(e);
         }
         Ok(())

@@ -1316,7 +1316,7 @@ pub struct Engine {
     >,
     /// 9.2.0 — the rows this statement's first run matched, kept while it
     /// waits and runs again ([`crate::epq`]).
-    pub(crate) epq: hashbrown::HashMap<crate::epq::EpqOwner, crate::epq::EpqRows>,
+    pub(crate) epq: crate::epq::Epq,
     /// 9.2.0 — a catalog query's engine: the shared state it was made from,
     /// which its lock observers read ([`crate::lock_waits`]), and its session.
     pub(crate) observed: Option<(alloc::sync::Arc<crate::shared::Shared>, u32)>,
@@ -1647,7 +1647,7 @@ impl Engine {
             row_marks: crate::sync::Lock::default(),
             regclass_casts: crate::sync::Lock::default(),
             stmt_table_wants: alloc::sync::Arc::default(),
-            epq: hashbrown::HashMap::new(),
+            epq: crate::epq::Epq::default(),
             observed: None,
             part_of: None,
             ran_as_rollback: false,
@@ -2084,7 +2084,7 @@ impl Engine {
             row_marks: crate::sync::Lock::default(),
             regclass_casts: crate::sync::Lock::default(),
             stmt_table_wants: alloc::sync::Arc::default(),
-            epq: hashbrown::HashMap::new(),
+            epq: crate::epq::Epq::default(),
             observed: None,
             part_of: None,
             ran_as_rollback: false,
@@ -2283,7 +2283,7 @@ impl Engine {
                     row_marks: crate::sync::Lock::default(),
                     regclass_casts: crate::sync::Lock::default(),
                     stmt_table_wants: alloc::sync::Arc::default(),
-                    epq: hashbrown::HashMap::new(),
+                    epq: crate::epq::Epq::default(),
                     observed: None,
                     part_of: None,
                     ran_as_rollback: false,

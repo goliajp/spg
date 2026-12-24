@@ -42,7 +42,7 @@ impl Engine {
     /// An UPDATE's `planned` rows (position, new values), row by row.
     pub(super) fn update_by_row(
         &mut self,
-        t: &Target<'_>,
+        (t, pick): (&Target<'_>, crate::epq::HostPick),
         (set, sess, view_check): (
             &[alloc::string::String],
             &crate::eval::DmlSession,
@@ -79,7 +79,8 @@ impl Engine {
             )?;
             let at = one.iter().map(|(p, _)| *p);
             let all = matched.iter().copied();
-            self.lock_targets_of((t.name, t.qualified), at, all, LockMode::NoKeyUpdate, own)?;
+            let target = (t.name, t.qualified, pick);
+            self.lock_targets_of(target, at, all, LockMode::NoKeyUpdate, own)?;
             self.write_update_rows((t.name, t.qualified), &one, how, w)?;
             plan.extend(checked);
         }
@@ -162,7 +163,7 @@ impl Engine {
     /// rows a trigger kept are left out of both; the rows tombstoned, counted.
     pub(super) fn delete_by_row(
         &mut self,
-        t: &Target<'_>,
+        (t, pick): (&Target<'_>, crate::epq::HostPick),
         before: &[(
             spg_storage::FunctionDef,
             alloc::string::String,
@@ -191,7 +192,8 @@ impl Engine {
                 self.untouched_row(t, pos, own, Some("deleted"))?;
             }
             let all = matched.iter().copied();
-            self.lock_targets_of((t.name, t.qualified), [pos], all, LockMode::Exclusive, own)?;
+            let target = (t.name, t.qualified, pick);
+            self.lock_targets_of(target, [pos], all, LockMode::Exclusive, own)?;
             let table = (self
                 .active_catalog_mut()
                 .get_written_mut(t.name, t.qualified))

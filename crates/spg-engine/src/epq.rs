@@ -25,42 +25,84 @@
 //! statement runs between the wait and the run after it. Not to the
 //! transaction id alone — a host gives an autocommit statement a fresh
 //! one on every try.
+//!
+//! And within the statement to the one read that matched them
+//! ([`HostPick`]): a WITH query or a partition's leaf picks rows of its own,
+//! and with `UPDATE … WHERE id = 1` in a WITH query and `… WHERE id = 250`
+//! beside it, the rows noted for 250 kept the other from writing row 1.
+//!
+//! A statement of a body, a trigger or a rule notes nothing and runs again
+//! as it is: what the body did before is done again too, and may give it
+//! other rows. So it also changes the rows committed while it waited, which
+//! PostgreSQL's, going on where it waited, does not.
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
+use spg_sql::ast::Statement;
 use spg_storage::Table;
 use spg_storage::row_header::{NewerVersion, RowId};
 
-use crate::EngineError;
+use crate::{CancelToken, EngineError, QueryResult};
 
 /// Whose statement noted the rows: its session, and the transaction block
 /// it runs in (`None` outside one).
 pub(crate) type EpqOwner = (u32, Option<crate::TxId>);
 
-/// The row versions the first run of this statement matched, on one table.
+/// Which of the host's statement's reads that pick rows to write or lock
+/// one is, counted from 0; `None` for one a statement inside it makes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HostPick(Option<u32>);
+
+/// What the statements that wait noted, and where the running one is.
+#[derive(Debug, Default)]
+pub(crate) struct Epq {
+    noted: hashbrown::HashMap<EpqOwner, BTreeMap<u32, Vec<EpqRows>>>,
+    picks: AtomicU32,
+    /// how many statements of bodies, triggers and rules run now, one inside
+    /// the other
+    pub(crate) inside: u32,
+}
+
+/// The row versions the first run of one read matched, on its table.
 #[derive(Debug)]
 pub(crate) struct EpqRows {
     table: String,
     rows: hashbrown::HashSet<RowId>,
+    /// the RowIds given out while the statement's own rules ran in this run:
+    /// past the first, up to the second
+    by_rules: Option<(u64, u64)>,
 }
 
 impl EpqRows {
     /// Keep the candidates of `table` that are a version the first run
-    /// matched, or one an UPDATE replaced such a version with.
+    /// matched, one an UPDATE replaced such a version with, or a row the
+    /// statement's own rules just inserted: they run ahead of it, and it
+    /// reads what they wrote. A row a trigger inserted ahead it does not.
     pub(crate) fn retain<T>(
         &self,
         table: &Table,
-        candidates: &mut alloc::vec::Vec<T>,
+        candidates: &mut Vec<T>,
         pos: impl Fn(&T) -> usize,
     ) {
-        if self.table != table.schema().name {
-            return;
-        }
         let links: hashbrown::HashMap<RowId, NewerVersion> = table.update_links().collect();
         let mut kept = self.rows.clone();
-        for &rid in &self.rows {
+        if let Some((from, to)) = self.by_rules {
+            // a version that replaced another is of a row that was there
+            let replacing: hashbrown::HashSet<RowId> = (links.values())
+                .filter_map(|next| match next {
+                    NewerVersion::At(new) => Some(*new),
+                    NewerVersion::Unknown => None,
+                })
+                .collect();
+            let made = |r: &RowId| r.0 > from && r.0 <= to && !replacing.contains(r);
+            kept.extend(table.rowids().iter().copied().filter(made));
+        }
+        for rid in kept.clone() {
             let mut at = rid;
             while let Some(&next) = links.get(&at) {
                 let NewerVersion::At(next) = next else {
@@ -80,17 +122,84 @@ impl EpqRows {
 }
 
 impl crate::Engine {
+    /// A statement a host asked for starts; whether it is one, and not an
+    /// EXECUTE's inside a body.
+    pub(crate) fn epq_statement_starts(&mut self) -> bool {
+        let hosts = self.epq.inside == 0;
+        if hosts {
+            *self.epq.picks.get_mut() = 0;
+        }
+        hosts
+    }
+
+    /// Run a statement of a body, a trigger or a rule.
+    pub(crate) fn execute_inside(
+        &mut self,
+        stmt: Statement,
+        cancel: CancelToken<'_>,
+    ) -> Result<QueryResult, EngineError> {
+        self.run_inside(|e| e.execute_stmt_with_cancel(stmt, cancel))
+    }
+
+    /// Run `f` as a part of the running statement: what it writes or locks
+    /// takes no turn among the host's picks.
+    pub(crate) fn run_inside<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.epq.inside += 1;
+        let r = f(self);
+        self.epq.inside -= 1;
+        r
+    }
+
+    /// Run the rules' commands of the statement that picks its rows next.
+    pub(crate) fn run_rules_ahead<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.mark_rule_rows(false);
+        let r = f(self);
+        self.mark_rule_rows(true);
+        r
+    }
+
+    /// Note, on the tables a run before the wait noted, the last RowId given
+    /// out before the statement's rules run, or after.
+    fn mark_rule_rows(&mut self, ran: bool) {
+        if self.epq.inside > 0 || self.epq.noted.is_empty() {
+            return;
+        }
+        let owner = self.epq_owner();
+        let Some(mut picks) = self.epq.noted.remove(&owner) else {
+            return;
+        };
+        for noted in picks.values_mut().flatten() {
+            let table = crate::partition::keyed(self.active_catalog(), &noted.table);
+            let last = table.and_then(|t| t.rowids().iter().map(|r| r.0).max());
+            let last = last.unwrap_or(0);
+            let before = noted.by_rules.filter(|_| ran);
+            noted.by_rules = Some((before.map_or(last, |(from, _)| from), last));
+        }
+        self.epq.noted.insert(owner, picks);
+    }
+
+    /// The calling UPDATE, DELETE or locking SELECT picks its rows now.
+    /// Asked once by each: the runs of a host's statement count alike.
+    pub(crate) fn host_pick(&self) -> HostPick {
+        let hosts = self.epq.inside == 0;
+        HostPick(hosts.then(|| self.epq.picks.fetch_add(1, Ordering::Relaxed)))
+    }
+
     /// The statement is about to wait (`err` is `LockWouldBlock`) on its
-    /// first run: remember the rows it matched, at `positions` of the
+    /// first run: remember the rows `pick` matched, at `positions` of the
     /// table it names.
     pub(crate) fn note_epq_rows(
         &mut self,
+        pick: HostPick,
         table: &str,
         qualified: bool,
         positions: impl IntoIterator<Item = usize>,
         err: &EngineError,
     ) {
-        if !matches!(err, EngineError::LockWouldBlock) || self.epq.contains_key(&self.epq_owner()) {
+        let HostPick(Some(nth)) = pick else {
+            return;
+        };
+        if !matches!(err, EngineError::LockWouldBlock) {
             return;
         }
         if !matches!(
@@ -103,14 +212,37 @@ impl crate::Engine {
         let Some(t) = self.active_catalog().get_written(table, qualified) else {
             return;
         };
+        if self.epq_rows(pick, t).is_some() {
+            return;
+        }
         let rowids = t.rowids();
-        let rows = positions
+        let mut rows: hashbrown::HashSet<RowId> = positions
             .into_iter()
             .filter_map(|p| rowids.get(p).copied())
             .collect();
-        let name = t.schema().name.clone();
+        // a version a trigger of this statement wrote is gone by the next
+        // run, which writes another: the row is known by the one it replaced
+        let replaced: hashbrown::HashMap<RowId, RowId> = (t.update_links())
+            .filter_map(|(old, new)| match new {
+                NewerVersion::At(new) => Some((new, old)),
+                NewerVersion::Unknown => None,
+            })
+            .collect();
+        for mut at in rows.clone() {
+            while let Some(&old) = replaced.get(&at)
+                && rows.insert(old)
+            {
+                at = old;
+            }
+        }
+        let table = t.schema().name.clone();
         let owner = self.epq_owner();
-        self.epq.insert(owner, EpqRows { table: name, rows });
+        let noted = self.epq.noted.entry(owner).or_default();
+        noted.entry(nth).or_default().push(EpqRows {
+            table,
+            rows,
+            by_rules: None,
+        });
         // the version an UPDATE replaced a matched row with is reclaimable
         // once that transaction commits, before this statement runs again;
         // measured with a VACUUM in between, the row was not updated at all
@@ -138,57 +270,55 @@ impl crate::Engine {
         (self.shared.epq_floors_len).store(floors.len(), core::sync::atomic::Ordering::Release);
     }
 
-    /// A run after a wait: keep only the candidates of `table` the first
-    /// run matched, or their newer versions. `pos` gives each one's position.
-    pub(crate) fn epq_retain<T>(
-        &self,
-        table: &Table,
-        candidates: &mut alloc::vec::Vec<T>,
-        pos: impl Fn(&T) -> usize,
-    ) {
-        if let Some(epq) = self.epq_rows() {
-            epq.retain(table, candidates, pos);
-        }
-    }
-
     fn epq_owner(&self) -> EpqOwner {
         (self.session_id(), self.own_open_tx())
     }
 
-    /// The rows the calling statement's first run matched, if this is a
-    /// run after a wait.
-    pub(crate) fn epq_rows(&self) -> Option<&EpqRows> {
-        if self.epq.is_empty() {
-            return None;
-        }
-        self.epq.get(&self.epq_owner())
+    /// The rows of `table` the first run of `pick` matched, if this is a
+    /// run after its wait.
+    pub(crate) fn epq_rows(&self, pick: HostPick, table: &Table) -> Option<&EpqRows> {
+        let of = &table.schema().name;
+        (self.epq_tables(pick)?.iter()).find(|noted| noted.table == *of)
     }
 
-    /// [`Self::epq_rows`], taken out while the caller borrows a table;
-    /// handed back with [`Self::put_epq_rows`].
-    pub(crate) fn take_epq_rows(&mut self) -> Option<EpqRows> {
-        if self.epq.is_empty() {
+    /// The rows the first run of `pick` matched, for each table it read.
+    fn epq_tables(&self, pick: HostPick) -> Option<&[EpqRows]> {
+        if self.epq.noted.is_empty() {
             return None;
         }
-        let owner = self.epq_owner();
-        self.epq.remove(&owner)
+        let noted = self.epq.noted.get(&self.epq_owner())?.get(&pick.0?)?;
+        Some(noted)
     }
 
-    pub(crate) fn put_epq_rows(&mut self, rows: Option<EpqRows>) {
-        if let Some(rows) = rows {
-            let owner = self.epq_owner();
-            self.epq.insert(owner, rows);
+    /// The rows of `table` a pick over several tables read, by position:
+    /// after a wait, those its first run matched, and none of a table it
+    /// matched none in.
+    pub(crate) fn epq_retain<T>(
+        &self,
+        pick: HostPick,
+        (table, qualified): (&str, bool),
+        read: &mut Vec<T>,
+        pos: impl Fn(&T) -> usize,
+    ) {
+        if self.epq_tables(pick).is_none() {
+            return;
+        }
+        let Some(t) = self.active_catalog().get_written(table, qualified) else {
+            return;
+        };
+        match self.epq_rows(pick, t) {
+            Some(noted) => noted.retain(t, read, pos),
+            None => read.clear(),
         }
     }
 
     /// The calling statement is done waiting: it ran, or failed for
     /// another reason.
     pub(crate) fn clear_epq(&mut self) {
-        if !self.epq.is_empty() {
+        if !self.epq.noted.is_empty() {
             let owner = self.epq_owner();
-            self.epq.remove(&owner);
+            self.epq.noted.remove(&owner);
         }
-        // also when a run after the wait failed with the rows taken out
         if self.any_epq_floor() {
             let owner = self.epq_owner();
             self.edit_epq_floors(|f| {
@@ -201,7 +331,7 @@ impl crate::Engine {
     /// transaction block it ran in, if any.
     pub(crate) fn clear_epq_after_failed_wait(&mut self, tx: Option<crate::TxId>) {
         let session = self.session_id();
-        self.epq.remove(&(session, tx));
+        self.epq.noted.remove(&(session, tx));
         self.edit_epq_floors(|f| {
             f.remove(&(session, tx));
         });
@@ -209,7 +339,7 @@ impl crate::Engine {
 
     /// The session is gone, and with it whatever its statements noted.
     pub(crate) fn clear_epq_of_session(&mut self, session: u32) {
-        self.epq.retain(|(s, _), _| *s != session);
+        self.epq.noted.retain(|(s, _), _| *s != session);
         self.edit_epq_floors(|f| f.retain(|(s, _), _| *s != session));
     }
 }

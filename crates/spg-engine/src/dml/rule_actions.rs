@@ -49,7 +49,8 @@ impl Engine {
         let (columns, old_rows) =
             self.scan_relation_rows(&written.table, &written.where_, cancel)?;
         let rows: Vec<Images> = old_rows.into_iter().map(|r| (None, Some(r))).collect();
-        let affected = self.run_also_rules(actions, &columns, &rows, cancel)?;
+        let affected =
+            self.run_rules_ahead(|e| e.run_also_rules(actions, &columns, &rows, cancel))?;
         if replaced {
             return Ok(QueryResult::CommandOk {
                 affected,
@@ -77,7 +78,8 @@ impl Engine {
             return Err(crate::rules::rule_returning_error("UPDATE", &written.table));
         }
         let (columns, pairs) = self.update_images(written, cancel)?;
-        let affected = self.run_also_rules(actions, &columns, &pairs, cancel)?;
+        let affected =
+            self.run_rules_ahead(|e| e.run_also_rules(actions, &columns, &pairs, cancel))?;
         if replaced {
             return Ok(QueryResult::CommandOk {
                 affected,

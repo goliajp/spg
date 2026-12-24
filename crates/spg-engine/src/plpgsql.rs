@@ -207,7 +207,7 @@ impl Engine {
                 let mut eng = engine();
                 eng.refuse_duplicate_names_in_body(stmt).map_err(failed)?;
                 let r = eng
-                    .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
+                    .execute_inside(stmt.clone(), crate::stmt_deadline::token())
                     .map_err(failed)?;
                 match r {
                     QueryResult::Rows { rows, .. } => match rows.into_iter().next() {
@@ -233,7 +233,7 @@ impl Engine {
             let mut eng = engine();
             eng.refuse_duplicate_names_in_body(stmt).map_err(failed)?;
             let r = eng
-                .execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token())
+                .execute_inside(stmt.clone(), crate::stmt_deadline::token())
                 .map_err(failed)?;
             match r {
                 QueryResult::Rows { columns, rows } => Ok((
@@ -252,7 +252,7 @@ impl Engine {
         let write_fn = |stmt: &spg_sql::ast::Statement| -> Result<(), triggers::TriggerError> {
             let mut eng = engine();
             eng.refuse_duplicate_names_in_body(stmt).map_err(failed)?;
-            let r = eng.execute_stmt_with_cancel(stmt.clone(), crate::stmt_deadline::token());
+            let r = eng.execute_inside(stmt.clone(), crate::stmt_deadline::token());
             let rows = match r.map_err(failed)? {
                 QueryResult::CommandOk { affected, .. } => affected,
                 QueryResult::Rows { rows, .. } => rows.len(),
