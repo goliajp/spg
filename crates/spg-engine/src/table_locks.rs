@@ -407,22 +407,23 @@ impl crate::Engine {
             .collect();
         let owner = self.session_id();
         let version = self.lock_version();
+        let replays = crate::replay_mode::active();
+        let policy = if replays { WaitPolicy::Wait } else { policy };
         let mut locks = self.shared.locks.lock();
         let mut outcome = Ok(());
         for (rel, name, mode) in rels {
             match locks.acquire_relation(rel, mode, owner, version, policy) {
                 LockOutcome::Granted => {}
-                LockOutcome::WouldBlock { .. } => {
-                    self.rel_lock_waiting.store(true, Ordering::Relaxed);
-                    outcome = Err(EngineError::LockWouldBlock);
-                    break;
-                }
                 LockOutcome::Deadlock { victim } if victim == version => {
                     outcome = Err(self.deadlock());
                     break;
                 }
-                LockOutcome::Deadlock { .. } => {
-                    self.rel_lock_waiting.store(true, Ordering::Relaxed);
+                wait @ (LockOutcome::WouldBlock { .. } | LockOutcome::Deadlock { .. }) => {
+                    if replays && matches!(wait, LockOutcome::WouldBlock { .. }) {
+                        locks.step_back(owner, version, in_tx);
+                    } else {
+                        self.rel_lock_waiting.store(true, Ordering::Relaxed);
+                    }
                     outcome = Err(EngineError::LockWouldBlock);
                     break;
                 }
@@ -434,8 +435,7 @@ impl crate::Engine {
                 }
             }
         }
-        // outside a transaction the request was for the wait: nothing
-        // conflicting runs beside it; one still waiting keeps its place
+        // outside a transaction the request was for the wait; one still waiting keeps its place
         if outcome.is_ok() && !keeps {
             locks.release_relations_of(owner);
         }

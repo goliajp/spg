@@ -70,6 +70,7 @@ pub(crate) mod follow_sessions;
 mod follower_exit;
 mod initial_sync;
 pub(crate) mod position;
+pub(crate) mod refused_record;
 use filter::build_publication_filter;
 pub(crate) use filter::{CatalogTables, PublicationFilter};
 

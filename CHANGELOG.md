@@ -88,6 +88,25 @@ the current build; this file is a release-organized view.
   during which nothing may be written to it. A server whose log still holds
   such records refuses followers and logical subscribers until it has run
   `CHECKPOINT`, which needs a database file; it says so in its error output.
+- **A follower that cannot apply a record of its primary's stops there, at
+  every start, and waits for someone.** It answers queries and applies
+  nothing behind the record; its error output names the record, the reason
+  and the ways on. Until now a restart passed over the record, and the
+  follower differed from its primary from then on. It happens after a
+  follower was started without `SPG_FOLLOW_OF` and written to, for example
+  when it has a table of a name the primary creates later. To go on, make a
+  new base copy: stop the follower, move its database file and its WAL file
+  away, and start it again. When the primary has no transaction open at the
+  record, there is a second way: start the follower once without
+  `SPG_FOLLOW_OF`, remove the object, and start it with `SPG_FOLLOW_OF`
+  again. A record that only waits for a lock a query on the follower holds
+  is tried again until it applies, and other queries do not wait behind it.
+- **A start without `SPG_FOLLOW_OF` can cost a follower what was written to
+  it.** When such a start passes over a record of the primary's, or ends a
+  transaction the primary has open, the next start with `SPG_FOLLOW_OF`
+  takes a new copy of the primary, which replaces the follower's data; the
+  error output of the first one says so. Following used to go on behind the
+  gap.
 - **No downgrade after upgrading.** This release writes WAL record
   kinds that 9.1.0 and earlier releases cannot read, in server data
   directories and in embedded database files alike. Once this release

@@ -31,6 +31,15 @@ impl Engine {
         self.in_recovery = on;
     }
 
+    /// Session `id` replays a transaction whose next record does not apply:
+    /// it stays open and gives up its table locks, which its end would.
+    pub fn release_replayed_locks(&mut self, id: u32) {
+        let own = self.current_session();
+        self.set_current_session(id);
+        self.release_session_table_locks();
+        self.set_current_session(own);
+    }
+
     /// `pg_is_in_recovery()` and `in_hot_standby` for this session.
     #[must_use]
     pub fn in_recovery(&self) -> bool {

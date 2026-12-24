@@ -126,6 +126,18 @@ impl LockTable {
         }
     }
 
+    /// 9.2.0 — session `owner`, replaying a log, does not wait in the queue, where clients would
+    /// wait behind it: it asks again. Only a request that closes a cycle stays, for the client in
+    /// it to find.
+    pub(crate) fn step_back(&mut self, owner: u32, version: u64, in_tx: bool) {
+        self.stop_waiting(version);
+        if in_tx {
+            self.withdraw_relation_requests(owner);
+        } else {
+            self.release_relations_of(owner);
+        }
+    }
+
     /// 9.2.0 — session `owner` gives up the locks it holds past its statements.
     pub fn release_holds_of(&mut self, owner: u32) {
         self.held_views.retain(|(o, _, _)| *o != owner);

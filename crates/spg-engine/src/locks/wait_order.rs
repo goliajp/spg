@@ -19,8 +19,12 @@ pub(super) enum WaitKind {
 }
 
 impl LockTable {
+    /// A replayed statement is behind every client: it cannot fail, so the
+    /// client in its way is a cycle's victim.
     fn start_waiting(&mut self, waiter: u64) {
-        if !self.wait_order.contains_key(&waiter) {
+        if crate::replay_mode::active() {
+            self.wait_order.insert(waiter, u64::MAX);
+        } else if !self.wait_order.contains_key(&waiter) {
             self.wait_order.insert(waiter, self.next_wait);
             self.next_wait += 1;
         }

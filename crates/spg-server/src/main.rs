@@ -1055,9 +1055,11 @@ fn main() {
         eprintln!("spg-server: --replay-only complete; exiting 0");
         return;
     }
-    if let Err(e) = run(
-        &addr, db_path, audit_path, wal_path, password, limits, boot_gucs,
-    ) {
+    if let Err(e) = replication::refused_record::over_again(|| {
+        let (db, audit, wal) = (db_path.clone(), audit_path.clone(), wal_path.clone());
+        let (password, gucs) = (password.clone(), boot_gucs.clone());
+        run(&addr, db, audit, wal, password, limits, gucs)
+    }) {
         eprintln!("spg-server: fatal: {e}");
         process::exit(1);
     }
@@ -2814,18 +2816,17 @@ fn replay_wal_into_engine(
         let origin = || crate::wal_session::Origin {
             file: Some(p.display().to_string()),
             base: replay_from,
+            followed_from: None,
         };
         let replay = if follower {
             numbering::refuse_followed(&bytes, p)?;
             replay_state.origin = origin();
-            let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut replay_state)?;
-            let end = replay_from + replay.valid_bytes;
-            replication::follow_sessions::after_skip(p, replay_from, end)?;
-            replay
+            replication::refused_record::recover(p, &bytes, engine, &mut replay_state)?
         } else {
             let mut state = crate::wal_session::ReplayState::default();
             (state.writer, state.origin) = (numbering::Writer::tracked(), origin());
             let replay = crate::wal::replay_wal_bytes_with(&bytes, engine, &mut state)?;
+            replication::refused_record::recovered_alone(p, engine, &state, pitr_capped)?;
             let end = replay_from + replay.valid_bytes;
             replication::follow_sessions::keep(p, engine, &state, end)?;
             // whatever the log left open ended with the process that wrote it

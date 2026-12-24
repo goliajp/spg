@@ -170,6 +170,7 @@ impl Copy {
             // the copy replaces the data, and with it every transaction the
             // engine had open
             *replay = ReplayState::for_follower();
+            super::refused_record::forget();
             crate::wal_session::apply_records(&self.preamble, &mut engine, replay)?;
         }
         section.clone_from(replay.mapped());
@@ -239,7 +240,9 @@ pub(super) fn take_frame(
         ));
     }
     pending.extend_from_slice(payload);
-    let (len, damage) = whole_statements(pending);
+    let (whole, damage) = whole_statements(pending);
+    let refused = super::refused_record::within(from, whole);
+    let len = refused.as_ref().map_or(whole, |(len, _)| *len);
     if len > 0 {
         let (offset, logged) = {
             let mut w = lock(wal)?;
@@ -263,6 +266,12 @@ pub(super) fn take_frame(
         pending.drain(..len);
         note_applied(state, wal_path, *applied);
     }
+    if let Some((_, e)) = refused {
+        let mut engine = crate::handles::write(state)
+            .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
+        replay.let_readers_in(&mut engine);
+        return Err(e);
+    }
     match damage {
         Some(e) => Err(std::io::Error::other(format!(
             "replicated WAL behind follower offset {applied}: {e}"
@@ -280,23 +289,34 @@ fn apply(
     replay: &mut ReplayState,
 ) -> std::io::Result<()> {
     let from = *applied;
-    let mut cur = 0usize;
+    let (mut cur, mut in_transaction) = (0usize, false);
     while let Some(rec) = crate::wal::next_record(&bytes[cur..])? {
+        if rec.tag == Some(crate::wal_session::WAL_V3_TYPE_SESSION) {
+            in_transaction = rec.payload.last().is_some_and(|t| *t != 0);
+        }
         let at = usize::try_from(from + cur as u64).unwrap_or(usize::MAX);
         {
             let mut engine = crate::handles::write(state)
                 .map_err(|_| std::io::Error::other("engine lock poisoned"))?;
-            if let Some(tag) = rec.tag {
-                crate::wal::dispatch_v3_record(tag, rec.payload, at, &mut engine, replay)?;
+            let done = if let Some(tag) = rec.tag {
+                crate::wal::dispatch_v3_record(tag, rec.payload, at, &mut engine, replay).map(drop)
             } else {
-                let sql = core::str::from_utf8(rec.payload)
-                    .map_err(|_| std::io::Error::other("non-UTF-8 SQL in replicated WAL record"))?;
-                replay.apply(&mut engine, sql, at, false)?;
+                core::str::from_utf8(rec.payload)
+                    .map_err(|_| std::io::Error::other("non-UTF-8 SQL in replicated WAL record"))
+                    .and_then(|sql| replay.apply(&mut engine, sql, at, false))
+            };
+            if let Err(e) = done {
+                if super::refused_record::passes(&e, in_transaction) {
+                    return Err(e);
+                }
+                let open = in_transaction || replay.in_transaction(&engine);
+                return Err(super::refused_record::refused(*applied, open, &e));
             }
         }
         cur += rec.len;
         if !is_statement_prefix(rec.tag) {
             *applied = from + cur as u64;
+            in_transaction = false;
         }
         reached(Place::Record)?;
     }

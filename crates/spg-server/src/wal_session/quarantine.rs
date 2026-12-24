@@ -5,6 +5,7 @@
 use spg_engine::{Engine, EngineError};
 
 use super::ReplayState;
+use crate::replication::refused_record::Stop;
 
 /// The WAL file being replayed, and where in it the replayed bytes start:
 /// recovery skips what a checkpoint already holds, so an offset into the
@@ -13,6 +14,9 @@ use super::ReplayState;
 pub(crate) struct Origin {
     pub(crate) file: Option<String>,
     pub(crate) base: usize,
+    /// From this offset in the file on, a follower's log is its primary's,
+    /// of which nothing is skipped: the start stops there instead.
+    pub(crate) followed_from: Option<usize>,
 }
 
 impl Origin {
@@ -23,7 +27,16 @@ impl Origin {
         Self {
             file: self.file.clone(),
             base: self.base + frame_off + 9 + at,
+            followed_from: self.followed_from,
         }
+    }
+
+    /// Whether the record at `at` may be skipped.
+    fn may_skip(&self, at: usize, why: impl FnOnce() -> String) -> std::io::Result<()> {
+        if self.followed_from.is_some_and(|from| at >= from) {
+            return Err(std::io::Error::other(Stop::At { at, why: why() }));
+        }
+        Ok(())
     }
 }
 
@@ -72,6 +85,19 @@ impl ReplayState {
         whole
     }
 
+    /// Whether a transaction the log began has not ended yet.
+    pub(crate) fn in_transaction(&self, engine: &Engine) -> bool {
+        self.txs.values().any(|tx| engine.is_tx_open(*tx))
+    }
+
+    /// The transactions the log has open go no further, and readers of what
+    /// they changed need not wait for their end.
+    pub(crate) fn let_readers_in(&self, engine: &mut Engine) {
+        for session in self.txs.keys() {
+            engine.release_replayed_locks(*session);
+        }
+    }
+
     /// Skip one statement the engine refused.
     pub(super) fn quarantine_statement(
         &self,
@@ -79,8 +105,9 @@ impl ReplayState {
         sql: &str,
         frame_off: usize,
         e: &EngineError,
-    ) {
+    ) -> std::io::Result<()> {
         let at = self.origin.base + frame_off;
+        self.origin.may_skip(at, || format!("{sql:?}: {e}"))?;
         eprintln!(
             "spg-server: WAL replay QUARANTINED statement at offset {at} \
              (boot continues): {sql:?} rejected: {e:?}"
@@ -91,16 +118,25 @@ impl ReplayState {
             sql,
             &e.to_string(),
         );
+        Ok(())
     }
 
     /// Skip a transaction whose rows did not apply; the caller rolls it back.
-    pub(super) fn quarantine_rows(&self, engine: &Engine, frame_off: usize, e: &EngineError) {
+    pub(super) fn quarantine_rows(
+        &self,
+        engine: &Engine,
+        frame_off: usize,
+        e: &EngineError,
+    ) -> std::io::Result<()> {
         let at = self.origin.base + frame_off;
+        self.origin
+            .may_skip(at, || format!("a transaction's rows: {e}"))?;
         eprintln!(
             "spg-server: WAL replay QUARANTINED a transaction's rows at offset \
              {at} (boot continues; the transaction is rolled back): {e:?}"
         );
         engine.note_quarantined_transaction(self.origin.file.as_deref(), at as u64, &e.to_string());
+        Ok(())
     }
 }
 

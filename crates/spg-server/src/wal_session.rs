@@ -305,15 +305,15 @@ impl ReplayState {
                 eprintln!("spg-server: subscription tolerating apply error on {sql:?}: {e:?}");
                 Ok(())
             }
-            (Err(e), ApplyMode::Refuse | ApplyMode::TolerateDuplicates) => Err(
-                std::io::Error::other(format!("apply rejected {sql:?} at offset {frame_off}: {e}")),
-            ),
+            (Err(e), ApplyMode::Refuse | ApplyMode::TolerateDuplicates) => {
+                let what = format!("apply rejected {sql:?} at offset {frame_off}");
+                Err(crate::replication::refused_record::rejected(&what, &e))
+            }
             (Err(e), ApplyMode::Quarantine) if self.writer.older() => {
                 Err(crate::numbering::Writer::refusal(sql, frame_off, &e))
             }
             (Err(e), ApplyMode::Quarantine) => {
-                self.quarantine_statement(engine, sql, frame_off, &e);
-                Ok(())
+                self.quarantine_statement(engine, sql, frame_off, &e)
             }
         }
     }
@@ -356,7 +356,7 @@ impl ReplayState {
         };
         match self.mode {
             ApplyMode::Quarantine => {
-                self.quarantine_rows(engine, frame_off, &e);
+                self.quarantine_rows(engine, frame_off, &e)?;
                 rollback(engine, tx);
                 self.txs.remove(&session);
                 self.quarantined.insert(session);
