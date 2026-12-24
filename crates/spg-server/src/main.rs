@@ -2766,15 +2766,15 @@ fn replay_wal_into_engine(
         let file_len = bytes.len();
         let mut pitr_capped = false;
         let mut baseline_past_end = false;
-        // v4.25 PITR: SPG_REPLAY_UPTO caps replay at a specific byte offset of the WAL. Anything
-        // past that offset is ignored on this boot — operator's restore mechanism. 0 is a
-        // meaningful value (= "snapshot only, skip all WAL"), so this parser doesn't reuse
-        // parse_env_u64's `n > 0` filter.
+        // v4.25 PITR: replay stops at this byte offset of the WAL. 0 is "snapshot only", so
+        // parse_env_u64, which drops it, is not used.
         if let Ok(s) = env::var("SPG_REPLAY_UPTO")
             && let Ok(upto) = s.trim().parse::<u64>()
         {
             let upto_usize = usize::try_from(upto).unwrap_or(usize::MAX);
-            if bytes.len() > upto_usize {
+            if follower {
+                replication::position::refuse_held_back(&bytes, upto_usize, p)?;
+            } else if bytes.len() > upto_usize {
                 eprintln!(
                     "spg-server: PITR — truncating WAL replay at offset {upto} \
                      (of {} total bytes)",

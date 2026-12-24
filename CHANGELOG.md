@@ -154,6 +154,10 @@ the current build; this file is a release-organized view.
   saved the database by then, the next start takes the copy. A
   directory that an older release left inside such a stop still gets that one
   change twice.
+- A server with `SPG_FOLLOW_OF` set does not start with an `SPG_REPLAY_UPTO`
+  in front of its log's end, and says so. It used to start without the
+  records behind that point and to follow its primary from the log's end:
+  those rows were missing, for good after a `CHECKPOINT`.
 - Rows in the cold tier are found after a database is opened again. A table
   loaded from a snapshot did not know it had any, so `SELECT` without its key,
   `count(*)`, joins, `COPY` and `pg_dump` left them out; SPG 9.1.0 did the

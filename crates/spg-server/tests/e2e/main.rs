@@ -451,6 +451,7 @@ mod e2e_follower_client_statements_920;
 mod e2e_follower_position_920;
 mod e2e_follower_read_only_920;
 mod e2e_follower_refused_record_920;
+mod e2e_follower_replay_upto_920;
 mod e2e_follower_sessions_920;
 mod e2e_follower_stops_920;
 mod e2e_follower_ways_on_920;

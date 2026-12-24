@@ -81,6 +81,22 @@ pub(crate) fn ask_for_a_copy(wal_path: &Path) -> std::io::Result<()> {
     remove_pair(wal_path)
 }
 
+/// `SPG_REPLAY_UPTO` in front of the records' end of the log at `wal_path`
+/// stops a follower's start: it asks its primary for what is behind that end,
+/// so the records held back would never come. The zeros written ahead of the
+/// records are no part of them.
+pub(crate) fn refuse_held_back(log: &[u8], upto: usize, wal_path: &Path) -> std::io::Result<()> {
+    let end = crate::wal::records_end(log);
+    if upto >= end {
+        return Ok(());
+    }
+    Err(std::io::Error::other(format!(
+        "SPG_REPLAY_UPTO={upto} is in front of the end of {} ({end}) and SPG_FOLLOW_OF is set: \
+         a follower's position is its log's end. Start without one of the two. No file was changed.",
+        wal_path.display()
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

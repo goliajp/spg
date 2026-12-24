@@ -109,7 +109,7 @@ everything and `None` fires it on nothing.
 | `SPG_WAL_TEE_PATH`            | unset         | Additional WAL mirror destination (debug). |
 | `SPG_WAL_ROW_REDO`            | `on` (default since v7.37.8) | Row-redo WAL path. **DO NOT** flip off in production — mailrs cascade 7 lessons. |
 | `SPG_DISABLE_WAL_PREFLIGHT`   | unset         | Skip the WAL preflight estimator (test only). |
-| `SPG_REPLAY_UPTO`             | unset         | Replay WAL only up to this LSN at recovery. |
+| `SPG_REPLAY_UPTO`             | unset         | Replay WAL only up to this LSN at recovery. With `SPG_FOLLOW_OF` set, a server does not start when it lies in front of the log's end. |
 | `SPG_COMMIT_DELAY_US`         | `0`           | **Embedded** group-commit delay (matches PG `commit_delay`). The server has no group-commit window since 9.2.0: each connection logs its own statement and concurrent commits share their fsyncs. |
 | `SPG_FLUSHER_INTERVAL_US`     | `200`         | **Server** async-commit flusher tick interval (µs). Minimum 10 µs; values below are clamped. Only consulted when `SPG_SYNCHRONOUS_COMMIT=off`. |
 | `SPG_WAL_WRITER_DELAY_MS`     | `200`         | **Embedded** async-commit flusher tick interval (ms). Matches PG `wal_writer_delay`. Must be `> 0`; unset/0 falls back to 200. Only consulted when `SPG_SYNCHRONOUS_COMMIT=off`. |
