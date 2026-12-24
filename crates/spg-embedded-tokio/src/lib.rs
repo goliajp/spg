@@ -983,10 +983,13 @@ mod dedup_tests {
         assert!(result.is_ok(), "caller after abort got: {:?}", result.err());
     }
 
-    async fn seeded(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
+    /// Seeded without `open_path`: its blocking task may hold a clone of
+    /// the handle a moment longer than the caller, and the file is
+    /// written when the last one is dropped.
+    fn seeded(tmp: &tempfile::TempDir, name: &str) -> PathBuf {
         let path = tmp.path().join(name);
-        let mut db = AsyncDatabase::open_path(&path).await.expect("seed");
-        db.execute("CREATE TABLE t(id BIGINT)").await.expect("ddl");
+        let mut db = spg_embedded::Database::open_path(&path).expect("seed");
+        db.execute("CREATE TABLE t(id BIGINT)").expect("ddl");
         drop(db);
         path.canonicalize().expect("canonical")
     }
@@ -1000,7 +1003,7 @@ mod dedup_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_open_that_finishes_between_the_two_checks_is_shared() {
         let tmp = tempfile::tempdir().expect("tmp dir");
-        let path = seeded(&tmp, "between.spg").await;
+        let path = seeded(&tmp, "between.spg");
         let gate = pause::arm(&path, pause::BEFORE_LOOKUP);
         let late = tokio::spawn({
             let p = path.clone();
@@ -1025,7 +1028,7 @@ mod dedup_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_caller_between_publish_and_record_is_served() {
         let tmp = tempfile::tempdir().expect("tmp dir");
-        let path = seeded(&tmp, "publish.spg").await;
+        let path = seeded(&tmp, "publish.spg");
         let gate = pause::arm(&path, pause::AFTER_RESULT);
         let first = tokio::spawn({
             let p = path.clone();

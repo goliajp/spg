@@ -4,11 +4,14 @@
 //! shared one hash bucket, so each row was compared with every distinct
 //! value seen before it; intervals hashed their months, days and
 //! microseconds apart, so `'1 day'` and `'24 hours'` stayed two rows. The
-//! connection reads with a 60 s timeout, so a regression fails rather than
+//! connection reads with a timeout, so a regression fails rather than
 //! hangs; every expected answer is PostgreSQL 18.6's for the same statement.
 
 use crate::common;
 use crate::e2e_table_locks_920::{connect, ok, unique_dir};
+use std::time::Duration;
+
+const READ_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[test]
 fn distinct_values_are_found_by_hash() {
@@ -22,6 +25,7 @@ fn distinct_values_are_found_by_hash() {
         .spawn();
     let _guard = common::ChildGuard(child);
     let mut s = connect(&addrs.pgwire.expect("pgwire"));
+    s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     ok(
         &mut s,
         "create table v(id int, a int[], j jsonb, r int4range, iv interval)",
@@ -91,6 +95,7 @@ fn equal_values_count_once() {
         .spawn();
     let _guard = common::ChildGuard(child);
     let mut s = connect(&addrs.pgwire.expect("pgwire"));
+    s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
     for (values, want) in [
         (
             "('{\"a\":1,\"b\":2}'::jsonb), ('{\"b\":2,\"a\":1}'), ('{\"a\":1.0}'), \

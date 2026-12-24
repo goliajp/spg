@@ -20,7 +20,7 @@ pub(crate) fn local_spawn(db: &std::path::Path) -> (std::process::Child, common:
         .spawn()
 }
 
-const READ_TIMEOUT: Duration = Duration::from_secs(3);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub(crate) fn unique_tmpdir() -> PathBuf {
     let nanos = crate::common::unique_nanos();

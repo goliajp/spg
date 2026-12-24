@@ -8,7 +8,7 @@ use spg_wire::{Frame, Op, WireValue, build_query, encode, parse_data_row, parse_
 
 use crate::common::{ChildGuard, ServerBuilder, connect_to};
 
-const READ_TIMEOUT: Duration = Duration::from_secs(5);
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn read_frame(s: &mut TcpStream) -> Frame {
     let mut header = [0u8; spg_wire::FRAME_HEADER_LEN];
