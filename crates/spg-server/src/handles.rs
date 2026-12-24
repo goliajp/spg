@@ -258,6 +258,12 @@ pub(crate) fn is_follower(state: &ServerState) -> bool {
     })
 }
 
+/// The log this server's own statements go into. A follower has none: its
+/// log is its primary's, and nothing a client does there belongs in it.
+pub(crate) fn own_log(state: &ServerState) -> Option<&std::sync::Mutex<crate::wal_file::WalFile>> {
+    state.wal.as_ref().filter(|_| !is_follower(state))
+}
+
 /// The `in_hot_standby` a PostgreSQL client is told at startup.
 pub(crate) fn standby(state: &ServerState) -> &'static str {
     if is_follower(state) { "on" } else { "off" }

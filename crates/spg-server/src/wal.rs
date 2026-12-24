@@ -344,7 +344,7 @@ pub(crate) fn encode_durability_marker(byte_offset: u64) -> std::io::Result<Vec<
 /// WAL and client INSERTs back up behind fsync (real bug observed
 /// in the v5.4.4 smoke test: async mode 9× SLOWER than sync).
 pub(crate) fn append_durability_marker(state: &ServerState) -> std::io::Result<u64> {
-    let Some(wal_mutex) = state.wal.as_ref() else {
+    let Some(wal_mutex) = crate::handles::own_log(state) else {
         return Ok(0);
     };
     let pre_marker_offset = {
@@ -620,7 +620,7 @@ pub(crate) fn write_wal_group(
     state: &ServerState,
     entries: &[Vec<u8>],
 ) -> std::io::Result<std::ops::Range<u64>> {
-    let Some(wal) = state.wal.as_ref() else {
+    let Some(wal) = crate::handles::own_log(state) else {
         return Ok(0..0);
     };
     if state
@@ -936,7 +936,7 @@ pub(crate) fn write_wal_statement_with(
     volatiles: Option<spg_engine::StatementInputs>,
     wall: &[i64],
 ) -> std::io::Result<u64> {
-    let Some(wal) = state.wal.as_ref() else {
+    let Some(wal) = crate::handles::own_log(state) else {
         return Ok(0);
     };
     if state
@@ -964,7 +964,7 @@ pub(crate) fn write_wal_statement_with(
 /// what frames them), under the same checks a statement's record passes.
 /// Returns the LSN just past them.
 pub(crate) fn write_wal_records(state: &ServerState, entry: Vec<u8>) -> std::io::Result<u64> {
-    let Some(wal) = state.wal.as_ref() else {
+    let Some(wal) = crate::handles::own_log(state) else {
         return Ok(0);
     };
     if state

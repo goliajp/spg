@@ -153,6 +153,13 @@ the current build; this file is a release-organized view.
   a quoted string at a semicolon, or create a table in the wrong schema.
   Existing PostgreSQL logging stays byte-compatible for ordinary SQL.
   A newline protects the separator after a trailing line comment.
+- `SET`, `PREPARE`, `REINDEX` and the other statements a follower's read-only
+  sessions may run no longer write to the follower's log. Such a record could
+  end a transaction of the primary's that had arrived in part, and a restart
+  then kept only what came behind it. A large object, replication slot,
+  database or extension that such a session could still make or remove on a
+  follower is as the primary has it after a restart, unless the follower ran
+  a `CHECKPOINT` in between.
 - Queries inside SQL and PL/pgSQL functions now contribute to the caller's
   serializable read/write dependency checks. In SPG 9.1.0, two transactions
   could both commit after each used a function to read the table the other
