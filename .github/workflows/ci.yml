@@ -210,6 +210,19 @@ jobs:
         # relinked the world for it (86 s on the runner). It finds the
         # workspace root itself.
         run: ./target/release/sqllogictest
+      - name: Build the candidate's binaries as a release does
+        # Against the glibc of the image they run in. A binary built on the
+        # runner needs the runner's, which is newer: the server stopped at
+        # once with "GLIBC_2.38 not found".
+        run: |
+          rust=$(sed -n 's/^ARG RUST_VERSION=//p' Dockerfile)
+          mkdir -p ~/.cargo/registry target/bookworm
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:/src" -w /src \
+            -v "$HOME/.cargo/registry:/usr/local/cargo/registry" \
+            -e CARGO_TARGET_DIR=/src/target/bookworm \
+            "rust:${rust}-slim-bookworm" \
+            sh -c 'RUSTUP_TOOLCHAIN=$RUST_VERSION cargo build --release --locked --bin spg-server --bin spg --bin pg_isready'
       - name: Assemble candidate image
         # The panel used to run against the previously PUBLISHED
         # image, which tested a constant: it could never catch a
@@ -218,7 +231,7 @@ jobs:
         # sentinel workflow (dropin-published.yml) instead.
         run: |
           mkdir -p target/ci-image
-          cp target/release/spg-server target/release/spg target/release/pg_isready target/ci-image/
+          cp target/bookworm/release/{spg-server,spg,pg_isready} target/ci-image/
           docker build -f Dockerfile.ci -t spg-candidate:ci target/ci-image
       - name: drop-in acceptance
         # HARD GATE since v7.29: any case that flips OK to FAIL is a
@@ -241,7 +254,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: spg-server-linux-amd64
-          path: target/release/spg-server
+          path: target/bookworm/release/spg-server
           retention-days: 14
 
   # The three below compile no Rust of ours and answer questions no

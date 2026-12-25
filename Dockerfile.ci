@@ -1,20 +1,25 @@
 # syntax=docker/dockerfile:1.7
 #
-# CI-only assembly image. Packages PREBUILT binaries (cargo build
-# --release on the runner, rust-cache hot) into the same runtime
-# shape as the production image, so the drop-in acceptance panel
-# exercises the candidate commit instead of a previously published
-# image. A from-source docker build here would discard the runner's
-# cargo cache and add 15+ min per run.
+# CI-only assembly image. Packages PREBUILT binaries into the same
+# runtime shape as the production image, so the drop-in acceptance
+# panel exercises the candidate commit instead of a previously
+# published image. A from-source docker build here would run the
+# profile-guided build twice over and add 15+ min per run.
+#
+# The binaries are built in the builder image of ./Dockerfile: one
+# built where glibc is newer than this image's does not start in it.
 #
 # Keep the runtime contract below in lockstep with the `runtime`
 # stage of ./Dockerfile (ports, /data volume, env defaults, user,
 # entrypoint, CMD).
 #
 # Build (from repo root):
-#   cargo build --release --locked --bin spg-server --bin spg --bin pg_isready
+#   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src \
+#     -e CARGO_TARGET_DIR=/src/target/bookworm \
+#     rust:1.96-slim-bookworm sh -c 'RUSTUP_TOOLCHAIN=$RUST_VERSION \
+#     cargo build --release --locked --bin spg-server --bin spg --bin pg_isready'
 #   mkdir -p target/ci-image
-#   cp target/release/spg-server target/release/spg target/release/pg_isready target/ci-image/
+#   cp target/bookworm/release/{spg-server,spg,pg_isready} target/ci-image/
 #   docker build -f Dockerfile.ci -t spg-candidate:ci target/ci-image
 
 FROM gcr.io/distroless/cc-debian12:nonroot

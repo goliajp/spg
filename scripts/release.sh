@@ -273,11 +273,9 @@ if [[ "$SKIP_DOCKER" == 0 ]]; then
     # Built from SOURCE through buildx, for the host's own platform,
     # and loaded locally rather than pushed.
     #
-    # NOT `Dockerfile.ci`: that one packages binaries the runner already
-    # built, which is right on CI's Linux runner and wrong here — a
-    # `cargo build --release` on this macOS host produces a Mach-O
-    # binary, and a distroless Linux image carrying it answers nothing.
-    # Measured: 0 of 59, with the wire never coming up.
+    # NOT `Dockerfile.ci`: that one packages binaries compiled beforehand
+    # in the builder image, without the profile-guided build. What is
+    # accepted here has to be the image that gets published.
     #
     # The layers this produces are the ones the multi-arch push below
     # reuses for this architecture, so the build is paid once.

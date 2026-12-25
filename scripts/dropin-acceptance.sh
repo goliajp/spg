@@ -76,7 +76,7 @@ done
 
 cleanup() {
   if [ "$KEEP" -eq 0 ]; then
-    docker stop "$CONTAINER_NAME" >/dev/null 2>&1 || true
+    docker rm -f -v "$CONTAINER_NAME" >/dev/null 2>&1 || true
   fi
 }
 trap cleanup EXIT
@@ -95,31 +95,35 @@ if [ "$NO_PULL" -eq 0 ]; then
   }
 fi
 
-# v7.38.17 — the MySQL wire is served too, so the panels below can ask
-# a MySQL client the same questions a psql client gets asked.
-#
-# The header of this file has listed `--dialect mysql|mariadb panels` as
-# a Phase 2 idea since v7.18. It was a line in a wish list, and reading
-# it as a capability is how the instrument plan for this version
-# mis-sized the work: nothing implemented it, and `grep -- --dialect`
-# matched only the comment.
+# the MySQL wire is served too, for the panels that ask a MySQL client
 MYPORT="$((PORT + 1000))"
 echo "[setup] starting $CONTAINER_NAME on host port $PORT (mysql wire $MYPORT)"
-docker run --rm -d --name "$CONTAINER_NAME" \
+docker run -d --name "$CONTAINER_NAME" \
   -e SPG_MYSQLWIRE_ADDR="0.0.0.0:3307" \
   -p "$PORT:5432" -p "$MYPORT:3307" "$IMAGE" >/dev/null || {
   echo "harness error: docker run failed" >&2
   exit 2
 }
 
-# Wait for the pgwire listener to come up.
+# Wait for the pgwire listener to come up. Every case below asks it, so
+# without one there is nothing to report but why.
+up=0
 for _ in $(seq 1 30); do
   if docker run --rm --network host postgres:16-alpine \
       pg_isready -h localhost -p "$PORT" -U spg >/dev/null 2>&1; then
+    up=1
     break
   fi
+  [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME")" = true ] || break
   sleep 1
 done
+if [ "$up" -eq 0 ]; then
+  echo "harness error: the server never answered on port $PORT;" \
+    "container $(docker inspect -f '{{.State.Status}}, exit code {{.State.ExitCode}}' "$CONTAINER_NAME")" >&2
+  echo "--- its log" >&2
+  docker logs "$CONTAINER_NAME" >&2
+  exit 2
+fi
 
 PSQL='docker run --rm -i --network host postgres:16-alpine psql -h localhost -p '"$PORT"' -U spg -d spg -v ON_ERROR_STOP=on -q'
 
@@ -925,13 +929,7 @@ TOTAL=$((PASS_COUNT + FAIL_COUNT))
   echo "## Reproducer"
   echo ""
   echo "\`\`\`bash"
-  # The fixtures too, or this line does not reproduce the run it heads.
-  #
-  # v7.38.23 — it printed only --image and --port, and the fixture panel
-  # exists only when --fixture is passed. Following the line as printed
-  # scored 69 where the run it describes scored 71, and the two missing
-  # cases were the two mailrs fixtures. A reproducer that quietly drops
-  # two cases reads as a discrepancy in the PRODUCT.
+  # the fixtures too, or this line does not reproduce the run it heads
   printf 'scripts/dropin-acceptance.sh --image %s --port %s' "$IMAGE" "$PORT"
   for f in "${FIXTURES[@]:-}"; do
     [ -n "$f" ] && printf ' \\\n  --fixture %s' "$f"
