@@ -401,23 +401,31 @@ the current build; this file is a release-organized view.
 - A unique index whose first column is a MySQL case-insensitive column and
   that has an expression, `(s, lower(t))`, refuses a second `'Foo'` from a
   PostgreSQL session. SPG 9.1.0 took it.
-- A SELECT that writes and is sent with bind parameters keeps what it wrote
-  after a crash: a `WITH` query that holds an `INSERT`, `UPDATE`, `DELETE`
-  or `MERGE`, and a call of `nextval`, `setval`, `lo_create` or a function
-  that writes. The log held the statement with `$1` in place of the value,
-  so the next start set it aside, along with everything else its
-  transaction wrote. The MySQL protocol's prepared statements did the same.
-  In SPG 9.1.0 the writes of such a `WITH` query and the numbers drawn by
-  `nextval` and `setval` are gone after a crash too.
+- A SELECT that writes keeps what it wrote after a crash, but for the forms
+  named below: a `WITH` query that holds an `INSERT`,
+  `UPDATE`, `DELETE` or `MERGE` and that a client's driver sends as a
+  prepared statement, and a call of `nextval`, `setval`, `lo_create` or a
+  function that writes to a table. In SPG 9.1.0 the changes such a prepared
+  `WITH` query made were gone after a crash, with nothing in the server's log
+  to tell; so was what `nextval`, `setval` and `lo_create` did, in plain
+  queries too, and a sequence gave out the same numbers again. The other
+  statements of the same transaction were kept.
+  Over the MySQL protocol a value bound inside the part that writes, as in
+  `WITH w AS (INSERT INTO t VALUES (?)) …`, is still refused.
   In a database embedded in a program, a SELECT that calls `nextval`,
   `setval` or a function that writes, bound or not, was not logged at all.
   `execute` and `execute_prepared` log it now. The `query` methods
   (`query`, `query_typed`, `query_with_columns`, `query_prepared`,
   `query_prepared_with_columns`) still do not log what such a SELECT writes.
   A call of `nextval`, `setval` or `lo_create` can still be lost after a
-  crash, in the server and embedded, when it is written with a space, as
-  `nextval ('s')`, or with quotes, as `"nextval"('s')`. So can a sequence
-  call made inside a function that does nothing else that writes.
+  crash, in the server and embedded, when the name is in quotes, as
+  `"nextval"('s')`, or anything stands between the name and the bracket: a
+  space, as in `nextval ('s')`, a line break or a comment. So can a sequence
+  call made inside a function that writes to no table. Over the PostgreSQL
+  protocol and in an embedded database, the SQL command `EXECUTE` can still
+  lose what a prepared statement that answers rows wrote: a `WITH` query that
+  writes, an `INSERT … RETURNING`, or a call of `nextval`, `setval` or
+  `lo_create`, however it is written.
 - A prepared SELECT without parameters runs when it holds a `WITH` query
   that writes or calls a function that writes, as `SELECT f(13)`, and
   `SELECT … FOR UPDATE` locks its rows, as in a plain query. The first two
@@ -432,6 +440,9 @@ the current build; this file is a release-organized view.
   writes it, so where the statement itself was logged, as in a block that ran
   DDL, the next start read `\n` as a line break. SPG 9.1.0 has it, outside a
   block too.
+- An `UPDATE` of a table named with its schema, `UPDATE public.t`, asks for
+  the role's rights on that table when the session has a temporary table of
+  the same name too. SPG 9.1.0 did not.
 - An account of the `readonly` role writes nothing through a prepared
   SELECT over the PostgreSQL protocol: one that writes, locks rows or calls
   a function such as `set_config` is refused, as in a plain query. SPG 9.1.0
