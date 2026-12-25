@@ -40,6 +40,11 @@ impl Site {
         site.write("clone/tracked.txt", "two\n");
         site.git(&["add", "-A"]);
 
+        // the layout check, told from outside whether it finds something
+        site.stand_in(
+            "cargo",
+            "echo \"cargo $* on $(cat tracked.txt)\" >> \"$SITE/log\"; [ -z \"${LAYOUT_OFF:-}\" ]",
+        );
         site.stand_in("pick", "echo \"pick $*\" >> \"$SITE/log\"; echo near-box");
         // leaves the marker the hook has to keep out of the far tree
         site.stand_in(
@@ -212,8 +217,9 @@ fn the_hook_grades_the_commits_tree_on_the_picked_runner() {
     let log = site.log();
     assert!(out.status.success(), "{out:?}\n{log}");
     let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines[0], "cargo fmt --all -- --check on two");
     assert_eq!(
-        lines[0],
+        lines[1],
         "pick --kind any --platform macos-arm64 --max-wait 300"
     );
     assert!(lines.contains(&"sync near-box --name the-copy"), "{log}");
@@ -258,4 +264,20 @@ fn the_hook_refuses_a_far_tree_that_is_not_the_commits() {
     assert!(!log.contains("graded "), "{log}");
     // both platforms were asked before the commit was refused
     assert!(log.contains("--platform linux-x86_64 "), "{log}");
+}
+
+#[test]
+fn the_hook_refuses_a_layout_that_is_off_before_a_pick() {
+    let site = Site::new("layout");
+    site.conf(&[]);
+    // what is staged is judged, not the file as it is now
+    site.write("clone/tracked.txt", "three\n");
+    let mut hook = site.in_clone("scripts/hooks/pre-commit");
+    let out = hook.env("LAYOUT_OFF", "1").output().expect("hook");
+    assert!(!out.status.success(), "{out:?}");
+    assert!(
+        text(&out.stderr).contains("cargo fmt --check failed on the staged files"),
+        "{out:?}"
+    );
+    assert_eq!(site.log(), "cargo fmt --all -- --check on two\n");
 }
