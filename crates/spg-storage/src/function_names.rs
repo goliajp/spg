@@ -51,6 +51,14 @@ impl Catalog {
         found
     }
 
+    /// The function a trigger runs, by the stored name the trigger keeps:
+    /// the one without arguments, never another overload of the name.
+    #[must_use]
+    pub fn trigger_function(&self, name: &str) -> Option<(&String, &FunctionDef)> {
+        self.functions
+            .get_key_value(&crate::trigger_function_key(name))
+    }
+
     /// The functions made in the session's database, by key.
     pub fn functions_here(&self) -> impl Iterator<Item = (&String, &FunctionDef)> {
         (self.functions.iter()).filter(|(_, f)| self.in_current_database(&f.name))
@@ -120,10 +128,10 @@ impl Catalog {
             &qualified_key(def.schema(), new_name),
         )
         .into_owned();
-        let old_name = core::mem::replace(&mut def.name, renamed);
+        def.name = renamed;
         let new_key = function_signature_key(&def.name, &def.args_repr);
         self.move_oid(OidClass::Function, key, &new_key);
-        self.retarget_function_uses((&old_name, key), (&def.name, &new_key), &def.args_repr);
+        self.retarget_function_uses(key, &def.name, &new_key);
         self.functions.make_mut().insert(new_key, def);
         true
     }
@@ -143,9 +151,9 @@ impl Catalog {
             return None;
         }
         let mut def = self.functions.make_mut().remove(key)?;
-        let old_name = core::mem::replace(&mut def.name, name);
+        def.name = name;
         self.move_oid(OidClass::Function, key, &new_key);
-        self.retarget_function_uses((&old_name, key), (&def.name, &new_key), &def.args_repr);
+        self.retarget_function_uses(key, &def.name, &new_key);
         self.functions.make_mut().insert(new_key.clone(), def);
         Some(new_key)
     }
@@ -157,32 +165,27 @@ impl Catalog {
             return;
         };
         let name = spg_sql::namespace::database_key(db, def.schema(), def.bare_name());
-        let old_name = core::mem::replace(&mut def.name, name);
+        def.name = name;
         let new_key = function_signature_key(&def.name, &def.args_repr);
         self.move_oid(OidClass::Function, key, &new_key);
-        self.retarget_function_uses((&old_name, key), (&def.name, &new_key), &def.args_repr);
+        self.retarget_function_uses(key, &def.name, &new_key);
         self.functions.make_mut().insert(new_key, def);
     }
 
     /// What names a function that moved or was renamed follows it: a
-    /// trigger (by name, its function taking no arguments) and an
-    /// aggregate's state and final functions (by signature key).
-    fn retarget_function_uses(
-        &mut self,
-        (old_name, old_key): (&str, &str),
-        (new_name, new_key): (&str, &str),
-        args_repr: &str,
-    ) {
-        if args_repr == "()" && self.triggers.iter().any(|t| t.function == old_name) {
-            for t in self
-                .triggers
-                .make_mut()
-                .iter_mut()
-                .filter(|t| t.function == old_name)
-            {
-                t.function = String::from(new_name);
-            }
+    /// trigger (by name, its function taking no arguments), an event trigger
+    /// and an aggregate's state and final functions (by signature key).
+    fn retarget_function_uses(&mut self, old_key: &str, new_name: &str, new_key: &str) {
+        let calls = |t: &crate::TriggerDef| {
+            t.mysql.is_none() && crate::trigger_function_key(&t.function) == old_key
+        };
+        if self.triggers.iter().any(calls) {
+            let triggers = self.triggers.make_mut().iter_mut();
+            triggers
+                .filter(|t| calls(t))
+                .for_each(|t| t.function = String::from(new_name));
         }
+        self.retarget_event_triggers(old_key, new_key);
         self.retarget_aggregate_functions(old_key, new_key);
     }
 

@@ -367,14 +367,7 @@ impl Engine {
             .cloned();
         for (event, new, old) in events {
             for def in defs.iter().filter(|d| d.events.iter().any(|e| e == event)) {
-                let Some(f) = self
-                    .active_catalog()
-                    .functions_named(&def.function)
-                    .first()
-                    .map(|f| (*f).clone())
-                else {
-                    continue;
-                };
+                let f = crate::mysql_triggers::routine_of(self.active_catalog(), def);
                 if !self.when_holds(&def.when_condition, new.as_ref(), old.as_ref(), &columns)? {
                     continue;
                 }

@@ -202,6 +202,12 @@ pub fn function_signature_key(name: &str, args_repr: &str) -> String {
     format!("{}({})", name.to_ascii_lowercase(), types.join(","))
 }
 
+/// The key of the function a trigger names: the overload without arguments.
+#[must_use]
+pub fn trigger_function_key(name: &str) -> String {
+    function_signature_key(name, "()")
+}
+
 /// The key FILE_VERSION 110 and earlier gave a function: the argument
 /// types as a call matches them, which folds the character types into one
 /// and counts OUT arguments. Only for reading what such an image wrote.
@@ -254,7 +260,13 @@ impl crate::Catalog {
 
 #[cfg(test)]
 mod tests {
-    use super::identity_types;
+    use super::{identity_types, trigger_function_key};
+
+    #[test]
+    fn a_trigger_names_the_overload_without_arguments() {
+        assert_eq!(trigger_function_key("app\0TF"), "app\0tf()");
+        assert_eq!(trigger_function_key("db\0app\0t.f"), "db\0app\0t.f()");
+    }
 
     #[test]
     fn identity_is_postgresqls() {

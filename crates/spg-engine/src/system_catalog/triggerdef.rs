@@ -70,21 +70,15 @@ pub(crate) fn trigger_def(
     if let Some(m) = &t.mysql {
         return Some(alloc::format!("{head} {}", m.body));
     }
-    Some(alloc::format!(
-        "{head} EXECUTE FUNCTION {}()",
-        // bare where the path reaches this very function by its name
-        match spg_sql::namespace::split_key(&t.function) {
-            (schema, name)
-                if cat
-                    .functions_on_path(name)
-                    .first()
-                    .is_some_and(|f| f.schema() == schema) =>
-            {
-                alloc::string::String::from(name)
-            }
-            (schema, name) => alloc::format!("{schema}.{name}"),
-        },
-    ))
+    let (schema, name) = spg_sql::namespace::split_key(&t.function);
+    // bare where the path reaches this very function by its name
+    let reached = cat.routines_on_path(name, Some(&[]));
+    let function = if matches!(reached[..], [f] if f.schema() == schema) {
+        String::from(name)
+    } else {
+        alloc::format!("{schema}.{name}")
+    };
+    Some(alloc::format!("{head} EXECUTE FUNCTION {function}()"))
 }
 
 /// A relation in a trigger's definition: bare where the search path finds

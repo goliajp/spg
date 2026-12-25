@@ -1344,6 +1344,7 @@ mod e2e_trigger_changed_target_row_920;
 mod e2e_trigger_changes_written_row_920;
 mod e2e_trigger_depth_920;
 mod e2e_trigger_errors_920;
+mod e2e_trigger_function_identity_920;
 mod e2e_trigger_notice_order_920;
 mod e2e_trigger_queries_920;
 mod e2e_trigger_row_keys_920;

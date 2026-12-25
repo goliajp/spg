@@ -2139,8 +2139,7 @@ impl Engine {
                     && t.events.iter().any(|e| e.eq_ignore_ascii_case(event))
             })
             .collect();
-        // a trigger names its function, which takes no arguments, so one matches; the trigger's
-        // own name rides along for TG_NAME
+        // the trigger's own name rides along for TG_NAME
         (crate::mysql_triggers::fired(cat, matching).into_iter())
             .map(|(t, f)| (f, t.when_condition.clone(), t.name.clone()))
             .collect()

@@ -96,6 +96,7 @@ mod table_drop;
 mod table_move;
 mod temp_names;
 mod trigger_enable;
+mod trigger_function;
 pub(crate) mod ts_config_binding;
 mod ts_config_deps;
 mod ts_config_names;
@@ -4354,8 +4355,7 @@ impl Engine {
             events,
             for_each: alloc::string::String::from(for_each),
             // The function the name reaches now, by its stored name.
-            function: (self.active_catalog().functions_on_path(&s.function).first())
-                .map_or_else(|| s.function.clone(), |f| f.name.clone()),
+            function: self.trigger_function_name(&s.function)?,
             update_columns: s.update_columns.clone(),
             enabled: b'O',
             // the WHEN as text, re-parsed at fire time; empty without one

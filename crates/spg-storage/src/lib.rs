@@ -5458,7 +5458,7 @@ pub use spg_sql::parser::is_multiword_type_phrase;
 pub use elem_array::{ArrayElem, Plain};
 pub use signature::{
     function_signature_key, function_signature_key_legacy, function_signature_key_v110,
-    resolve_stored_function_key,
+    resolve_stored_function_key, trigger_function_key,
 };
 
 /// A parameter mode written before its name: not part of name or type.
@@ -5960,19 +5960,6 @@ impl Catalog {
     /// function body before re-parsing it for invocation.
     pub fn functions(&self) -> &BTreeMap<String, FunctionDef> {
         &self.functions
-    }
-
-    /// 9.0.0 — every overload of `name`, mutably. `ALTER FUNCTION f(…)
-    /// OWNER TO` names ONE signature on PostgreSQL; SPG's parser carries
-    /// the bare name, so the owner lands on every overload of it. That is
-    /// a coarser grain than PG's, not a different answer for the shape a
-    /// dump writes, which names each overload in turn.
-    pub fn functions_named_mut(&mut self, name: &str) -> Vec<&mut FunctionDef> {
-        self.functions
-            .make_mut()
-            .values_mut()
-            .filter(|f| f.name.eq_ignore_ascii_case(name))
-            .collect()
     }
 
     /// v7.39 (read01 round 62) — every overload of `name`.

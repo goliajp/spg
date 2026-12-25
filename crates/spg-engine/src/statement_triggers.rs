@@ -70,12 +70,9 @@ impl Engine {
         found.sort_by(|a, b| a.name.cmp(&b.name));
         found
             .into_iter()
-            .filter_map(|t| {
-                let f = cat
-                    .functions_named(&t.function)
-                    .first()
-                    .map(|f| (*f).clone())?;
-                Some((f, t.when_condition.clone(), t.name.clone()))
+            .map(|t| {
+                let f = crate::mysql_triggers::routine_of(cat, t);
+                (f, t.when_condition.clone(), t.name.clone())
             })
             .collect()
     }

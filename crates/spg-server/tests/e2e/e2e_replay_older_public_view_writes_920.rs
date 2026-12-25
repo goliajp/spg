@@ -316,13 +316,28 @@ fn a_view_of_public_no_path_schema_shadows_stays_out_of_reach() {
     start_refuses(&fixture("alone"), "relation \"uv\" does not exist");
 }
 
+/// A directory's files, by name, with what they hold.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found: Vec<_> = (std::fs::read_dir(dir).unwrap())
+        .map(|f| f.unwrap().path())
+        .map(|p| (p.clone(), std::fs::read(&p).unwrap()))
+        .collect();
+    found.sort();
+    found
+}
+
+/// The log makes a trigger while the path does not reach its function, which
+/// 9.1.0 took: the start stops, names the statement and changes no file.
 #[test]
-fn a_view_beside_a_table_with_triggers_takes_the_writes() {
-    let reads: Reads = &[
-        ("SELECT a FROM s.en ORDER BY 1", "2"),
-        ("SELECT a FROM public.vb ORDER BY 1", "1 11 21"),
-    ];
-    replays_to("switches", &[reads]);
+fn a_trigger_whose_function_the_path_does_not_reach_stops_the_start() {
+    let dir = fixture("switches");
+    let before = files(&dir);
+    let said = start_refuses(&dir, "function lg() does not exist");
+    assert!(
+        said.contains("CREATE TRIGGER m1 AFTER INSERT ON mv"),
+        "{said}"
+    );
+    assert!(files(&dir) == before, "the directory changed");
 }
 
 #[test]

@@ -130,6 +130,31 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- **A trigger could run another function of the same name.** A trigger's
+  function was found by its name alone. Where the name also had a function
+  with arguments whose type name sorts ahead of `)`, a quoted type such as
+  `"!T"`, `"$t"` or `"char"`, that function ran in place of the trigger
+  function. A role allowed to create functions in the schema could so have
+  its own code run with the rights of whoever wrote the table. SPG 9.1.0 has
+  the defect, measured there for an `AFTER ROW` trigger; in this release's
+  development row, statement, transition-table and `INSTEAD OF` triggers all
+  had it. A trigger no longer runs an overload of its function: it runs the
+  function of that name without arguments, as in PostgreSQL 18.6, or the
+  statement fails with `function f() does not exist` (42883).
+  `CREATE TRIGGER` takes the first function without arguments on the search
+  path, not the first schema that holds the name. It refuses, as PostgreSQL
+  does, a name that has only functions with arguments (42883), a function
+  that does not return `trigger` (42P17) and a function the role may not
+  execute (42501). A log of 9.1.0 with a `CREATE TRIGGER` made while the
+  search path did not reach the function stops the start: the server names the
+  statement and changes nothing.
+  An event trigger, and a trigger whose function was made under a name in
+  other case, stay with their function when it is renamed or its schema or
+  database is. They kept the old name, and ran whatever function took it.
+  `DROP FUNCTION f()` is refused while a trigger uses it, whatever other
+  `f(...)` exist; 9.1.0 dropped it beside another `f(...)`, and the trigger
+  ran that one from then on. Dropping such an overload is no longer refused.
+  `pg_trigger.tgfoid` names the function when the name is overloaded.
 - A `WITH` query that changes rows is refused when it is not in the
   statement's own `WITH` list, as in PostgreSQL 18.6: `WITH clause containing
   a data-modifying statement must be at the top level` (0A000), and nothing

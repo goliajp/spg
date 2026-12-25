@@ -80,15 +80,44 @@ pub(crate) fn fired<'a>(
 ) -> Vec<(&'a TriggerDef, FunctionDef)> {
     matching.sort_by_key(|t| (t.mysql.is_none(), t.mysql.is_none().then_some(&t.name)));
     (matching.into_iter())
-        .filter_map(|t| {
-            let f = function_of(t).or_else(|| {
-                cat.functions_named(&t.function)
-                    .first()
-                    .map(|f| (*f).clone())
-            });
-            f.map(|f| (t, f))
-        })
+        .map(|t| (t, routine_of(cat, t)))
         .collect()
+}
+
+/// The routine `t` fires as: a MySQL trigger's own body, else the function
+/// without arguments of the name it keeps, else one that says it is missing.
+pub(crate) fn routine_of(cat: &spg_storage::Catalog, t: &TriggerDef) -> FunctionDef {
+    function_of(t)
+        .or_else(|| cat.trigger_function(&t.function).map(|(_, f)| f.clone()))
+        .unwrap_or_else(|| missing(t))
+}
+
+/// The stand-in for a function `t` names that is not there: firing it fails.
+fn missing(t: &TriggerDef) -> FunctionDef {
+    let shown = spg_sql::namespace::display_key(&t.function).replace('\'', "''");
+    FunctionDef {
+        name: t.function.clone(),
+        args_repr: String::from("()"),
+        returns: String::from("trigger"),
+        language: String::from("plpgsql"),
+        body: alloc::format!(
+            "BEGIN RAISE EXCEPTION 'function %() does not exist', '{shown}' \
+             USING ERRCODE = '42883'; END"
+        ),
+        owner: None,
+        acl: None,
+        volatility: spg_storage::FN_VOLATILE,
+        strict: false,
+        security_definer: false,
+        leakproof: false,
+        parallel: spg_storage::FN_PARALLEL_UNSAFE,
+        cost: None,
+        rows: None,
+        arg_defaults: Vec::new(),
+        config: Vec::new(),
+        older_release: false,
+        body_form: None,
+    }
 }
 
 /// The assignments of the MySQL trigger `fd`, read under the sql_mode it was made in.

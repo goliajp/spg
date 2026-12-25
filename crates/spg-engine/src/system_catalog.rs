@@ -5342,7 +5342,7 @@ pub(crate) fn synth_pg_trigger(cat: &Catalog) -> (Vec<ColumnSchema>, Vec<Row<'st
                 Value::BigInt(relation_oid(cat, &t.table).unwrap_or(0)),
                 Value::BigInt(0), // tgparentid — SPG has no partition-cloned triggers
                 Value::text(t.name.clone()),
-                Value::BigInt(function_oid(cat, &t.function).unwrap_or(0)),
+                Value::BigInt(function_oids::trigger_function_oid(cat, &t.function)),
                 Value::SmallInt(tgtype),
                 Value::Char1(t.enabled),       // tgenabled
                 Value::Bool(false),            // tgisinternal

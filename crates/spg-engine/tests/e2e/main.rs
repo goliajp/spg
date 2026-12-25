@@ -1342,6 +1342,7 @@ mod e2e_trgm_index_like_900;
 mod e2e_trig;
 mod e2e_trigger_context_round637;
 mod e2e_trigger_function_drop_920;
+mod e2e_trigger_function_identity_920;
 mod e2e_trigger_name_order_round755;
 mod e2e_trigger_own_table_920;
 mod e2e_trigger_reads_its_table_920;

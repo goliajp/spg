@@ -63,6 +63,16 @@ impl Catalog {
         }
     }
 
+    /// The function keyed `old` has the key `new` now: every event trigger
+    /// that calls it follows.
+    pub(crate) fn retarget_event_triggers(&mut self, old: &str, new: &str) {
+        if self.event_triggers.values().any(|d| d.function == old) {
+            let defs = self.event_triggers.make_mut().values_mut();
+            defs.filter(|d| d.function == old)
+                .for_each(|d| d.function = String::from(new));
+        }
+    }
+
     /// Drop an event trigger; `true` when there was one.
     pub fn drop_event_trigger(&mut self, name: &str) -> bool {
         let key = self.db_local_key(name).into_owned();

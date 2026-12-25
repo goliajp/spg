@@ -70,16 +70,8 @@ impl Engine {
 
     /// The triggers whose function is `fkey`: each one's name and table.
     pub(crate) fn triggers_calling(&self, fkey: &str) -> Vec<(String, String)> {
-        let cat = self.active_catalog();
-        let key = |g: &spg_storage::FunctionDef| {
-            spg_storage::function_signature_key(&g.name, &g.args_repr)
-        };
-        (cat.triggers().iter())
-            .filter(|t| {
-                cat.functions_named(&t.function)
-                    .first()
-                    .is_some_and(|f| key(f) == fkey)
-            })
+        (self.active_catalog().triggers().iter())
+            .filter(|t| t.mysql.is_none() && spg_storage::trigger_function_key(&t.function) == fkey)
             .map(|t| (t.name.clone(), t.table.clone()))
             .collect()
     }

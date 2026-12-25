@@ -22,6 +22,13 @@ pub(crate) fn function_oid(cat: &Catalog, bare: &str) -> Option<i64> {
     Some(function_oid_of_key(cat, key))
 }
 
+/// The oid of the function a trigger runs, by the name the trigger keeps;
+/// 0 when it is not there.
+pub(crate) fn trigger_function_oid(cat: &Catalog, name: &str) -> i64 {
+    cat.trigger_function(name)
+        .map_or(0, |(key, _)| function_oid_of_key(cat, key))
+}
+
 /// The user function behind a `pg_proc` oid.
 pub(crate) fn user_function_for_oid(cat: &Catalog, oid: i64) -> Option<&spg_storage::FunctionDef> {
     let key = cat.object_for_oid(spg_storage::OidClass::Function, u32::try_from(oid).ok()?)?;
