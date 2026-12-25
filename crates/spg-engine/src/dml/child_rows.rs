@@ -97,6 +97,7 @@ impl Moved {
                     new[c] = v.clone();
                 }
             }
+            old.clone_from(&table.rows()[at].values);
             (*pos, *plan_pos) = (at, at);
         }
     }

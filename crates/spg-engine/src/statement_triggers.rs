@@ -212,7 +212,7 @@ impl Engine {
         let after = core::mem::take(&mut written.row_after);
         self.fire_fk_after_rows(after, cancel)?;
         for (child, event) in &children {
-            self.fire_fk_after(child, event, &written, cancel)?;
+            self.fire_fk_after(child, event, &mut written, cancel)?;
         }
         Ok(r)
     }

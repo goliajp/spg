@@ -940,7 +940,6 @@ impl Engine {
             let how = update_rows::How {
                 returning: stmt.returning.is_some(),
                 after: !after_update_triggers.is_empty(),
-                collect: self.collects(&stmt.table),
                 inplace: true,
                 version: self.writer_version_for_current_stmt(),
                 prune_horizon: self.version_prune_horizon(),
@@ -1072,7 +1071,6 @@ impl Engine {
             });
         }
         // Stage 3b — apply the original UPDATE.
-        let collect = self.collects(&stmt.table);
         let fired = before_update_triggers.iter().chain(&after_update_triggers);
         // a WHEN calls functions through the reader too
         let trigger_reader = self
@@ -1086,7 +1084,6 @@ impl Engine {
         let how = update_rows::How {
             returning: stmt.returning.is_some(),
             after: !after_update_triggers.is_empty(),
-            collect,
             inplace,
             version: v,
             prune_horizon,
@@ -1094,6 +1091,9 @@ impl Engine {
         };
         let mut w = update_rows::Written::of(matched);
         self.write_update_rows((&stmt.table, stmt.table_qualified), &planned, &how, &mut w)?;
+        if self.collects(&stmt.table) {
+            w.transition = update_rows::old_and_new(plan_with_old);
+        }
         drop(trigger_reader);
         let cfg = trigger_session_cfg.as_deref();
         self.finish_update(
@@ -3326,94 +3326,6 @@ impl Engine {
             }
             engine.exec_delete_cancel(&stmt, cancel)
         })
-    }
-
-    /// Each CTE as a temp table on the active catalog (a modifying body run
-    /// through `self`), then `body`, then the temp tables dropped whatever `body` returned.
-    pub(super) fn install_cte_temps_then<T, F>(
-        &mut self,
-        ctes: &[spg_sql::ast::Cte],
-        body: F,
-    ) -> Result<T, EngineError>
-    where
-        F: FnOnce(&mut Engine) -> Result<T, EngineError>,
-    {
-        // a modifying body's target is a real relation, never a sibling CTE
-        // (PG: does not exist); checked before any temp table is installed
-        for cte in ctes {
-            let body_target = match &cte.body {
-                spg_sql::ast::CteBody::Select(_) => None,
-                spg_sql::ast::CteBody::Insert(i) => Some(i.table.as_str()),
-                spg_sql::ast::CteBody::Update(u) => Some(u.table.as_str()),
-                spg_sql::ast::CteBody::Delete(d) => Some(d.table.as_str()),
-                spg_sql::ast::CteBody::Merge(m) => Some(m.target.as_str()),
-            };
-            if let Some(t) = body_target {
-                self.guard_dml_target_not_cte(t, ctes)?;
-            }
-        }
-        // each CTE in declaration order, its rows the temp table's
-        let mut installed: alloc::vec::Vec<String> = alloc::vec::Vec::with_capacity(ctes.len());
-        for cte in ctes {
-            if self.active_catalog().get(&cte.name).is_some() {
-                self.drop_cte_temps(&installed);
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "CTE name {:?} shadows an existing table; rename the CTE",
-                    cte.name
-                )));
-            }
-            let result = self.materialise_one_cte_to_temp(cte);
-            let (columns, rows) = match result {
-                Ok(out) => out,
-                Err(e) => {
-                    self.drop_cte_temps(&installed);
-                    return Err(e);
-                }
-            };
-            let inferred = crate::select::infer_column_types(&columns, &rows);
-            let mut columns = inferred;
-            if !cte.column_overrides.is_empty() {
-                if cte.column_overrides.len() != columns.len() {
-                    self.drop_cte_temps(&installed);
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "CTE {:?} column list has {} names but body returns {} columns",
-                        cte.name,
-                        cte.column_overrides.len(),
-                        columns.len()
-                    )));
-                }
-                for (col, name) in columns.iter_mut().zip(cte.column_overrides.iter()) {
-                    col.name.clone_from(name);
-                }
-            }
-            let schema = spg_storage::TableSchema::new(cte.name.clone(), columns);
-            if let Err(e) = self.active_catalog_mut().create_statement_table(schema) {
-                self.drop_cte_temps(&installed);
-                return Err(EngineError::Storage(e));
-            }
-            installed.push(cte.name.clone());
-            let table = self
-                .active_catalog_mut()
-                .get_mut(&cte.name)
-                .expect("just-created CTE temp must exist");
-            for row in rows {
-                if let Err(e) = table.insert(row) {
-                    let installed_clone = installed.clone();
-                    self.drop_cte_temps(&installed_clone);
-                    return Err(EngineError::Storage(e));
-                }
-            }
-        }
-        let outcome = body(self);
-        // Phase 3 — drop CTE temp tables regardless of outcome.
-        self.drop_cte_temps(&installed);
-        outcome
-    }
-
-    fn drop_cte_temps(&mut self, names: &[String]) {
-        for name in names {
-            let _ = self.active_catalog_mut().drop_table(name);
-        }
     }
 
     /// v7.37.43-T4.4 — materialise one CTE body, running any

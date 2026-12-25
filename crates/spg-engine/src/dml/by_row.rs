@@ -16,7 +16,7 @@ use spg_storage::{ColumnSchema, ExclusionConstraint, Row, Value};
 use super::child_rows::Moved;
 
 use super::fk_row_triggers::TriggerList;
-use super::update_rows::{How, Written, missing};
+use super::update_rows::{How, Written, missing, old_and_new};
 use crate::constraints::ParentKeyView;
 use crate::locks::LockMode;
 use crate::row_trigger_list::Timing;
@@ -84,7 +84,11 @@ impl Engine {
             self.write_update_rows((t.name, t.qualified), &one, how, w)?;
             plan.extend(checked);
         }
-        self.update_ends(t, &plan, own)
+        self.update_ends(t, &plan, own)?;
+        if self.collects(t.name) {
+            w.transition = old_and_new(plan);
+        }
+        Ok(())
     }
 
     /// What PostgreSQL 18.6 checks once every row is written, not row by

@@ -41,6 +41,7 @@ pub(crate) use srf_calls::one_record_value;
 pub(crate) mod srf_clauses;
 pub(crate) mod srf_plan;
 mod window_sets;
+mod with_tables;
 use srf_plan::{build_srf_plan, expand_srf_row, expand_srf_row_with};
 mod union_arm;
 mod union_enums;
@@ -1627,89 +1628,6 @@ impl Engine {
             e.sess_mut().session_params.insert(key, String::from(r));
         }
         e
-    }
-
-    /// v7.37.43-T4.4 — read-only CTE materialiser used by the
-    /// `&self` SELECT path. Caller guarantees no modifying CTE bodies are present.
-    pub(crate) fn materialise_ctes_readonly(
-        &self,
-        ctes: &[spg_sql::ast::Cte],
-        kept: &[(String, crate::cte_namesakes::Kept)],
-        cancel: CancelToken<'_>,
-        as_role: Option<&str>,
-    ) -> Result<crate::Catalog, EngineError> {
-        cancel.check()?;
-        let mut catalog = self.active_catalog().clone();
-        crate::cte_namesakes::keep(&mut catalog, kept)?;
-        for cte in ctes {
-            let body_select = cte.body.as_select().ok_or_else(|| {
-                EngineError::Unsupported(alloc::format!(
-                    "data-modifying CTE not supported on this SELECT entry"
-                ))
-            })?;
-            // a CTE shadows a same-named relation for the outer query and
-            // later CTEs, while a non-recursive body still sees the relation:
-            // the body runs on the untouched clone, then the namesakes go. A
-            // recursive self-reference is the CTE itself, so there they go first.
-            let (columns, mut rows) = if cte.recursive && select_refers_to(body_select, &cte.name) {
-                let synthetic = spg_sql::ast::Cte {
-                    name: cte.name.clone(),
-                    body: spg_sql::ast::CteBody::Select(body_select.clone()),
-                    recursive: true,
-                    column_overrides: cte.column_overrides.clone(),
-                    search: None,
-                    cycle: None,
-                    view: None,
-                    materialized: None,
-                };
-                catalog.clear_name_for_statement(&cte.name);
-                self.materialise_recursive_cte(&synthetic, &catalog, cancel)?
-            } else {
-                let mut body_engine = self.cte_engine(catalog.clone(), as_role);
-                self.read_as_view_owner(&mut body_engine, cte.view.as_deref());
-                let _stored = session_engine::running_view(&catalog, cte.view.as_deref());
-                let body_result = (body_engine.exec_select_cancel(body_select, cancel))
-                    .map_err(|e| self.invalid_view_body(e, cte.view.as_deref()))?;
-                let QueryResult::Rows { columns, rows } = body_result else {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "CTE {:?} body did not return rows",
-                        cte.name
-                    )));
-                };
-                (columns, rows)
-            };
-            crate::aggregate::mysql_avg::materialize_rows(&mut rows, self.sess().speaks_mysql);
-            let inferred = infer_column_types(&columns, &rows);
-            let mut columns = inferred;
-            if !cte.column_overrides.is_empty() {
-                if cte.column_overrides.len() != columns.len() {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "CTE {:?} column list has {} names but body returns {} columns",
-                        cte.name,
-                        cte.column_overrides.len(),
-                        columns.len()
-                    )));
-                }
-                for (col, name) in columns.iter_mut().zip(cte.column_overrides.iter()) {
-                    col.name.clone_from(name);
-                }
-            }
-            crate::derived_names::make_unique(&mut columns);
-            let schema = TableSchema::new(cte.name.clone(), columns);
-            // v7.39 (round 156) — the body ran against the untouched clone;
-            // from here on the CTE name resolves to the temp (PG scoping).
-            catalog.clear_name_for_statement(&cte.name);
-            catalog
-                .create_statement_table(schema)
-                .map_err(EngineError::Storage)?;
-            let table = catalog
-                .get_mut(&cte.name)
-                .expect("just-created CTE table must exist");
-            for row in rows {
-                table.insert(row).map_err(EngineError::Storage)?;
-            }
-        }
-        Ok(catalog)
     }
 
     /// v7.37.43-T4.4 — execute an INSERT CTE body. Runs the INSERT against `self` (so the mutation

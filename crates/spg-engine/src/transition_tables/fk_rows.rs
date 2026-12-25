@@ -4,6 +4,7 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::mem::take;
 
 use spg_storage::Value;
 
@@ -91,23 +92,24 @@ impl Engine {
         &mut self,
         child: &str,
         event: &str,
-        written: &FkWritten,
+        written: &mut FkWritten,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
         if self.active_catalog().get_by_key(child).is_none() {
             return self.fire_statement_triggers(child, &[event], "AFTER", cancel);
         }
         let key = String::from(child);
-        let held = written.frames.iter().find(|fr| fr.table == key);
-        let frame = Frame {
+        // each child is reached once an event, so it takes its rows
+        let written = written.frames.iter_mut().find(|fr| fr.table == key);
+        let mut frame = Frame {
             table: key,
-            inserted: Vec::new(),
-            updated: (held.filter(|_| event == "UPDATE"))
-                .map_or_else(Vec::new, |f| f.updated.clone()),
-            deleted: (held.filter(|_| event == "DELETE"))
-                .map_or_else(Vec::new, |f| f.deleted.clone()),
-            held: Vec::new(),
+            ..Frame::default()
         };
+        match (written, event) {
+            (Some(f), "UPDATE") => frame.updated = take(&mut f.updated),
+            (Some(f), "DELETE") => frame.deleted = take(&mut f.deleted),
+            _ => {}
+        }
         self.sess_mut().transitions.push(frame);
         let r = (|| {
             self.fire_transition_rows(child, cancel)?;

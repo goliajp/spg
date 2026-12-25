@@ -1863,6 +1863,7 @@ mod e2e_to_char_numeric;
 )]
 mod e2e_tpch;
 mod e2e_transactional_ddl;
+mod e2e_transition_rows_920;
 mod e2e_transition_tables_920;
 mod e2e_translate;
 mod e2e_trigger;

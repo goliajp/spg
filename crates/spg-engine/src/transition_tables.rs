@@ -14,6 +14,7 @@ use crate::{CancelToken, Engine, EngineError, triggers};
 mod fk_rows;
 mod held;
 pub(crate) use fk_rows::{FkAfterRows, FkWritten};
+pub(crate) use held::HeldRows;
 
 fn refused(sqlstate: &'static str, message: &str) -> EngineError {
     EngineError::Raised {
@@ -253,7 +254,7 @@ impl Engine {
     pub(crate) fn note_updated(
         &mut self,
         table: &str,
-        pairs: impl IntoIterator<Item = (Vec<Value<'static>>, Vec<Value<'static>>)>,
+        pairs: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
     ) {
         if let Some(f) = self.frame_for(table) {
             f.updated.extend(pairs);
@@ -340,6 +341,9 @@ impl Engine {
             .filter(|d| self.fires_now(d.enabled))
             .cloned()
             .collect();
+        if defs.is_empty() {
+            return Ok(());
+        }
         defs.sort_by(|a, b| a.name.cmp(&b.name));
         let Some(frame) = self.sess().transitions.last().filter(|f| f.table == key) else {
             return Ok(());

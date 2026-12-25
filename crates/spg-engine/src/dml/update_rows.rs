@@ -27,7 +27,8 @@ pub(super) struct Written {
     rid_pairs: Vec<(RowId, RowId)>,
     pub(super) versions: Vec<returning::Version>,
     pub(super) old_versions: Vec<Option<(returning::Version, u64)>>,
-    transition: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
+    /// each row as it was and as written, when a transition table collects them
+    pub(super) transition: Vec<(Vec<Value<'static>>, Vec<Value<'static>>)>,
     after_rows: Vec<(Row<'static>, Row<'static>)>,
 }
 
@@ -40,12 +41,18 @@ impl Written {
     }
 }
 
+/// The rows a finished plan holds, as they were and as written: moved out,
+/// for the triggers that read them.
+pub(super) fn old_and_new(
+    plan: Vec<(usize, Vec<Value<'static>>, Vec<Value<'static>>)>,
+) -> Vec<(Vec<Value<'static>>, Vec<Value<'static>>)> {
+    plan.into_iter().map(|(_, old, new)| (old, new)).collect()
+}
+
 /// How the rows are written, read before the table is borrowed.
 pub(super) struct How {
     pub(super) returning: bool,
     pub(super) after: bool,
-    /// a transition table collects the rows
-    pub(super) collect: bool,
     pub(super) inplace: bool,
     pub(super) version: u64,
     pub(super) prune_horizon: u64,
@@ -134,10 +141,6 @@ impl Engine {
             if how.returning {
                 w.news.push(new_vals.clone());
                 w.olds.push(old_row.values.clone());
-            }
-            if how.collect {
-                w.transition
-                    .push((old_row.values.clone(), new_vals.clone()));
             }
             let was = how
                 .returning
