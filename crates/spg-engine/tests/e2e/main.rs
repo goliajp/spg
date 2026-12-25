@@ -471,6 +471,7 @@ mod e2e_func_arg_coerce;
 mod e2e_function_and_slru_stats;
 mod e2e_function_attrs_round322;
 mod e2e_function_schema_920;
+mod e2e_function_set_in_block_920;
 mod e2e_function_signature_key_round315;
 mod e2e_function_signatures_round510;
 mod e2e_function_style_typecast;

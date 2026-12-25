@@ -83,6 +83,11 @@ impl Engine {
         for (name, _) in &set {
             self.check_parameter_change(name, crate::parameter_acls::Via::Set)?;
         }
+        if !set.is_empty() {
+            // before `def`'s values are written: what the transaction keeps
+            // and goes back to is the session's
+            let _ = self.tx_gucs();
+        }
         let params = &mut self.sess_settings_mut().session_params;
         let before: Vec<Change> = (set.iter())
             .map(|(n, v)| Change {

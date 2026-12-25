@@ -481,6 +481,7 @@ mod e2e_function_arg_declared_type_920;
 mod e2e_function_index_upgrade_920;
 mod e2e_function_notices_920;
 mod e2e_function_sequences_920;
+mod e2e_function_set_in_block_920;
 mod e2e_function_signature_920;
 mod e2e_function_visible_same_query;
 #[allow(

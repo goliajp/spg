@@ -389,7 +389,7 @@ impl Engine {
             return Ok(Some(answered));
         }
         if let spg_storage::Value::Real(v) = answered {
-            self.set_session_param(
+            self.set_param_in_session(
                 alloc::string::String::from("pg_trgm.similarity_threshold"),
                 spg_sql::ast::SetValue::String(crate::eval::values::value_to_text(
                     &spg_storage::Value::Real(v),

@@ -438,6 +438,8 @@ the current build; this file is a release-organized view.
 - A unique index whose first column is a MySQL case-insensitive column and
   that has an expression, `(s, lower(t))`, refuses a second `'Foo'` from a
   PostgreSQL session. SPG 9.1.0 took it.
+- `ROLLBACK` and `ROLLBACK TO` undo what `set_limit` of `pg_trgm` set in the
+  transaction block, as in PostgreSQL. SPG 9.1.0 kept it.
 - A SELECT that writes keeps what it wrote after a crash, but for the forms
   named below: a `WITH` query that holds an `INSERT`,
   `UPDATE`, `DELETE` or `MERGE` and that a client's driver sends as a
