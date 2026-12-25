@@ -130,6 +130,35 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- A transaction that keeps a snapshot goes on seeing every row of it while
+  others write and vacuum. A `REPEATABLE READ` or `SERIALIZABLE` transaction,
+  or an open cursor, that began while another transaction was in flight could
+  lose the rows that one had changed, once it had committed and a `VACUUM`,
+  the autovacuum or a later write of the same key took their old versions
+  away. A `pg_dump` beside concurrent updates was then short and still ended
+  with exit code 0. No release had this loss; it came with this release's
+  transactions that write in place. A transaction that keeps such a snapshot
+  now also keeps those old versions from being reclaimed until it ends, as
+  in PostgreSQL.
+- A cursor that a `DO` block or a routine opens outside a transaction goes on
+  reading the rows it had at its `OPEN` when the same block then updates or
+  deletes them. In an embedded database, where a large write vacuums its table
+  as it ends, the rows not fetched yet were lost. No release had this loss.
+- In an embedded database a statement no longer loses rows to a vacuum that
+  one of its own writes asked for. When a trigger, a rule or a function it
+  called updated many rows, the vacuum ran at once, inside the statement: a
+  statement with a data-modifying `WITH` query counted 0 of 1500 rows, an
+  `UPDATE` that called a function that writes left rows unchanged, and one
+  that fired a `BEFORE` trigger that writes the same table failed with
+  `query aborted by internal error: PersistentVec index out of bounds`. The
+  vacuum now runs when the statement has ended, and does not run for one that
+  failed. No release had these faults.
+- A statement goes on finding by an index every row it began with when a
+  trigger, a rule or a function it runs updates the row more than once. With a
+  `BEFORE INSERT` trigger that updated a row twice, a subquery on that row in
+  the `RETURNING` of the `INSERT` answered `NULL` instead of the value the row
+  had when the statement began. 9.1.0 answered the value the trigger had
+  written.
 - A `CHECKPOINT` that is interrupted after it wrote its manifest, or whose
   snapshot cannot be written, no longer loses the rows written since the last
   finished checkpoint. No release had this loss; it came with this release's

@@ -1390,105 +1390,10 @@ impl Engine {
     /// An open transaction moves onto the vacuumed tables at its next
     /// statement (or its COMMIT) instead of installing its copies of
     /// the old ones and bringing every reclaimed version back.
-    fn note_the_base_was_vacuumed(&mut self, vacuumed: usize) {
+    pub(crate) fn note_the_base_was_vacuumed(&mut self, vacuumed: usize) {
         if vacuumed > 0 {
             self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
         }
-    }
-
-    /// v7.37.16 (autovacuum-lite)
-    /// — threshold check + single-table synchronous vacuum, called at the
-    /// exit of an in-place DML statement. Fires only when: autovacuum is
-    /// on, the in-place gate is on (gate-off produces no tombstones — the
-    /// counter stays 0 and this returns immediately), the statement ran
-    /// outside an explicit tx (a tx's writes are in its own catalog, not
-    /// in the committed database's meters yet), and the table's dead-row meter
-    /// crosses the PG-inspired threshold: `dead >= 1000 && dead*4 >=
-    /// live` (absolute floor keeps small tables from thrashing). The
-    /// vacuum floor (`vacuum_oldest_active`) is conservative, so rows a
-    /// held snapshot can still see survive and re-trigger later.
-    pub(crate) fn maybe_autovacuum(&mut self, table_name: &str) {
-        // NB: `in_transaction()` (an EXPLICIT tx has a shadow catalog),
-        // not `current_tx.is_some()` — the execute path pins an
-        // IMPLICIT_TX marker for every autocommit statement too.
-        // v7.39 (round 173) — `autovacuum_inline` off means a
-        // background worker owns vacuum scheduling (autovacuum_tick);
-        // the statement path only keeps the dead-row meters current.
-        // 9.2.0 — only THIS statement's transaction matters: its writes
-        // are in its own catalog, not yet in the committed database's
-        // meters. Other connections' open transactions are protected by
-        // `vacuum_oldest_active` (see `autovacuum_tick`).
-        let in_explicit_tx = self
-            .current_tx
-            .is_some_and(|t| self.tx_catalogs.contains_key(&t));
-        if !self.autovacuum || !self.autovacuum_inline || !self.mvcc_inplace || in_explicit_tx {
-            return;
-        }
-        let Some(t) = self.world.catalog.get(table_name) else {
-            return;
-        };
-        let dead = t.dead_rows();
-        let live = (t.row_count() as u64).saturating_sub(dead);
-        if dead < 1000 || dead * 4 < live {
-            return;
-        }
-        let oldest_active = self.vacuum_oldest_active();
-        // v7.39 (pg_stat knife C) — stamp last_autovacuum (host clock;
-        // None on clockless embedded engines leaves the column NULL).
-        let now_us = self.clock.map(|f| f());
-        if let Some(t) = self.world.catalog.get_mut(table_name) {
-            let report = t.vacuum(oldest_active, false);
-            crate::rel_estimates::measure_vacuumed(t, report.rows_reclaimed > 0);
-            crate::bump_counter!(AUTOVACUUM_FIRE_COUNT);
-        }
-        self.note_the_base_was_vacuumed(1);
-        self.note_vacuum(table_name, now_us.unwrap_or(0), 0, true);
-    }
-
-    /// v7.37.15 (Phase D) — the conservative vacuum floor: the smallest
-    /// version any live reader could still resolve as visible. A
-    /// tombstone with `xmax < this` is dead to every reader — current
-    /// and future — so it is safe to reclaim.
-    ///
-    /// Computed as the **minimum** of:
-    ///   * `current_version()` — a *fresh* reader's floor: any new
-    ///     snapshot is taken at (or after) the live cursor and sees
-    ///     every delete stamped at or below it, so nothing below the
-    ///     cursor can be resurrected by a future reader;
-    ///   * `min(active_writer_versions)` — an in-flight writer reads at
-    ///     its own version and can still see rows deleted *after* it;
-    ///   * `min(cached RR/SER reader snapshot versions)` — a held
-    ///     REPEATABLE READ / SERIALIZABLE snapshot froze its view at
-    ///     capture and can still see rows deleted after that point;
-    ///   * the floor each statement waiting to run again started waiting at.
-    ///
-    /// Any live reader drags the floor down: conservative on purpose.
-    #[must_use]
-    pub fn vacuum_oldest_active(&self) -> u64 {
-        let mut floor = spg_storage::row_header::current_version();
-        // In-flight writers: the map is ordered, so its first key is the
-        // minimum.
-        let min_writer = self
-            .shared
-            .tx_versions
-            .lock()
-            .active
-            .first_key_value()
-            .map(|(v, _)| *v);
-        if let Some(min_writer) = min_writer {
-            floor = floor.min(min_writer);
-        }
-        // what the statement running reads by
-        if let Some(view) = &self.stmt_read_view {
-            floor = floor.min(view.version);
-        }
-        // Held REPEATABLE READ / SERIALIZABLE reader snapshots.
-        for st in self.shared.open_txs.lock().values() {
-            if let Some(v) = st.snapshot_version {
-                floor = floor.min(v);
-            }
-        }
-        floor.min(self.epq_floor().unwrap_or(floor))
     }
 }
 

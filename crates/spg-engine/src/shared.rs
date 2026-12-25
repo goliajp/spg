@@ -8,7 +8,8 @@
 //! every snapshot.
 //!
 //! Lock order: a holder of two of these takes `table_write_stats` before
-//! `table_maintenance_stats` (`note_table_write`, `pg_stat_user_tables`);
+//! `table_maintenance_stats` (`note_table_write`, `pg_stat_user_tables`),
+//! or `exported_snapshots` before `tx_versions` (`SET TRANSACTION SNAPSHOT`);
 //! no other pair is ever held at once. A guard is never held across a
 //! call back into the engine.
 
@@ -190,6 +191,9 @@ pub(crate) struct TxVersions {
     pub(crate) active: BTreeMap<u64, u32>,
     /// Rolled back: rows they stamped stay invisible until vacuum.
     pub(crate) aborted: PersistentBTreeMap<u64, ()>,
+    /// The oldest version each transaction keeping a snapshot past the
+    /// statement that took it may still need: `Snapshot::oldest_active`.
+    pub(crate) held: BTreeMap<crate::TxId, u64>,
 }
 
 impl TxVersions {
@@ -207,9 +211,6 @@ pub(crate) struct TxSummary {
     /// SERIALIZABLE and not read-only: a DEFERRABLE transaction waits
     /// for these to end before taking its snapshot.
     pub(crate) serializable_rw: bool,
-    /// The version of the snapshot a REPEATABLE READ / SERIALIZABLE
-    /// transaction holds: no dead row newer than it may be pruned.
-    pub(crate) snapshot_version: Option<u64>,
     /// When it began, for `pg_stat_activity.xact_start`.
     pub(crate) xact_start_us: Option<i64>,
 }

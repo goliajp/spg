@@ -347,6 +347,7 @@ mod session_reads;
 mod settings_update;
 mod show;
 mod signal_privilege;
+mod snapshot_floor;
 mod spg_admin;
 mod sqljson;
 pub mod sqlstate;
@@ -738,6 +739,9 @@ struct TxState {
     ///
     /// `None` for READ COMMITTED (default): each statement gets a fresh one (`current_snapshot()`).
     cached_snapshot: Option<spg_storage::snapshot::Snapshot>,
+    /// `TxVersions::held` has an entry of this transaction's own snapshot or
+    /// cursor; its end removes it. (An export's goes with the export.)
+    holds_floor: bool,
     /// tables this tx has run DML against, whose write-sets `maybe_rc_rebase` replays per statement
     touched_tables: alloc::collections::BTreeSet<String>,
     /// what release 9.1.0 recorded for its statements; filled only in the replay of its log
@@ -1340,9 +1344,7 @@ pub struct Engine {
     stmt_writer_version: Option<u64>,
     /// What a statement with a data-modifying WITH query reads by (`read_view`).
     pub(crate) stmt_read_view: Option<spg_storage::snapshot::Snapshot>,
-    /// How many VOLATILE function calls are running: they read what the
-    /// statement has written so far, not `stmt_read_view`.
-    pub(crate) volatile_calls: core::sync::atomic::AtomicU32,
+    pub(crate) stmt: execute::statement_frame::StmtFrame,
 
     /// 9.2.0 — the default session (id 0): an embedded host's only one, and
     /// a thread's when it acts for no session this engine knows.
@@ -1658,7 +1660,7 @@ impl Engine {
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             stmt_read_view: None,
-            volatile_calls: core::sync::atomic::AtomicU32::new(0),
+            stmt: Default::default(),
             clock: None,
             booked_sleep_us: alloc::sync::Arc::new(core::sync::atomic::AtomicU64::new(0)),
             salt_fn: None,
@@ -1751,13 +1753,18 @@ impl Engine {
     /// dead row could still be observed); else == min of active versions (vacuum-floor).
     #[must_use]
     pub fn current_snapshot(&self) -> spg_storage::snapshot::Snapshot {
+        self.with_locked_out(self.current_snapshot_inner())
+    }
+
+    fn with_locked_out(
+        &self,
+        mut snap: spg_storage::snapshot::Snapshot,
+    ) -> spg_storage::snapshot::Snapshot {
         // the SKIP LOCKED exclusions ride the snapshot, which every row
         // source threads through `is_row_visible`, so no scan misses them
         let cat = self.active_catalog();
         let rows = |(t, set): &(String, _)| Some((cat.get(t)?.rel_id(), Clone::clone(set)));
-        let locked_out = self.lock_skip_rows.iter().filter_map(rows).collect();
-        let mut snap = self.current_snapshot_inner();
-        snap.locked_out = locked_out;
+        snap.locked_out = self.lock_skip_rows.iter().filter_map(rows).collect();
         snap
     }
 
@@ -1765,12 +1772,7 @@ impl Engine {
         if let Some(p) = &self.part_of {
             return p.view.clone();
         }
-        if let Some(view) = &self.stmt_read_view
-            && self
-                .volatile_calls
-                .load(core::sync::atomic::Ordering::Relaxed)
-                == 0
-        {
+        if let Some(view) = self.pinned_view() {
             return view.clone();
         }
         // a REPEATABLE READ / SERIALIZABLE transaction's one frozen view
@@ -1782,26 +1784,7 @@ impl Engine {
             s.own_also = self.own_savepoint_versions();
             return s;
         }
-        // the transaction's writer version, to see its own rows (autocommit: 0)
-        let reader_tx_id = self
-            .current_tx
-            .and_then(|t| self.tx_writer_versions.get(&t).copied())
-            .unwrap_or(0);
-        let versions = self.shared.tx_versions.lock();
-        let version = spg_storage::row_header::current_version();
-        let sorted: alloc::vec::Vec<u64> = versions.active.keys().copied().collect();
-        let aborted = versions.aborted.clone();
-        drop(versions);
-        let oldest = *sorted.first().unwrap_or(&version);
-        let mut snap = spg_storage::snapshot::Snapshot::new(
-            version,
-            spg_storage::snapshot::InProgressSet::from_sorted(sorted),
-            oldest,
-            reader_tx_id,
-        )
-        .with_aborted(aborted);
-        snap.own_also = self.own_savepoint_versions();
-        snap
+        self.fresh_snapshot(None)
     }
 
     /// 9.2.0 (N4) — the writer versions of the calling thread's
@@ -1821,9 +1804,12 @@ impl Engine {
     /// concurrent snapshots hide the resulting writes until [`Self::commit_writer_version`] removes
     /// the entry. Returns the allocated version so the writer can stamp it on `xmin` / `xmax`.
     pub fn begin_writer_version(&mut self) -> u64 {
-        let v = spg_storage::row_header::next_version();
         let session = self.session_id();
-        self.shared.tx_versions.lock().active.insert(v, session);
+        let mut versions = self.shared.tx_versions.lock();
+        // under the lock: a snapshot or a floor taken between the two would
+        // count this writer as committed
+        let v = spg_storage::row_header::next_version();
+        versions.active.insert(v, session);
         v
     }
 
@@ -2119,7 +2105,7 @@ impl Engine {
             tx_writer_versions: BTreeMap::new(),
             stmt_writer_version: None,
             stmt_read_view: None,
-            volatile_calls: core::sync::atomic::AtomicU32::new(0),
+            stmt: Default::default(),
             clock: None,
             booked_sleep_us: alloc::sync::Arc::new(core::sync::atomic::AtomicU64::new(0)),
             salt_fn: None,
@@ -2192,6 +2178,10 @@ impl Engine {
                 fk.release(*v);
             }
         }
+        // as in `remove_tx_state`: no export outlives the floor its owner holds
+        for id in self.tx_catalogs.keys() {
+            self.forget_exported_snapshots(*id);
+        }
         {
             // Only this handle's transactions end here; another handle's
             // version stays in flight until that handle ends it. The
@@ -2199,6 +2189,9 @@ impl Engine {
             let mut versions = self.shared.tx_versions.lock();
             for v in self.tx_writer_versions.values() {
                 versions.active.remove(v);
+            }
+            for id in self.tx_catalogs.keys() {
+                versions.held.remove(id);
             }
             versions.aborted = Default::default();
         }
@@ -2217,12 +2210,12 @@ impl Engine {
         self.world.matview_delta_overflow.clear();
         self.world.matview_row_map.clear();
         self.world.meta_views_materialised = false;
-        // Every open transaction's view is gone; the next statement of any
-        // that a client still thinks it has rebases from scratch.
+        // the next statement of a transaction a client still thinks it has rebases from scratch
         self.world.commit_epoch = self.world.commit_epoch.wrapping_add(1);
-        self.session0.plan_cache.clear();
-        for entry in self.sessions.iter_mut().flatten() {
-            entry.bag.plan_cache.clear();
+        let bags = self.sessions.iter_mut().flatten().map(|e| &mut e.bag);
+        for bag in bags.chain([&mut self.session0]) {
+            bag.plan_cache.clear();
+            bag.cursors.retain(|_, c| c.held);
         }
         self.install_thread_names();
         Ok(())
@@ -2318,7 +2311,7 @@ impl Engine {
                     tx_writer_versions: BTreeMap::new(),
                     stmt_writer_version: None,
                     stmt_read_view: None,
-                    volatile_calls: core::sync::atomic::AtomicU32::new(0),
+                    stmt: Default::default(),
                     clock: None,
                     booked_sleep_us: alloc::sync::Arc::new(core::sync::atomic::AtomicU64::new(0)),
                     salt_fn: None,

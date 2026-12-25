@@ -26,7 +26,8 @@ mod panic_payload;
 mod plan_cached;
 mod prepared_parse;
 mod statement_boundary;
-use panic_payload::panic_payload_to_engine_error;
+pub(crate) mod statement_frame;
+mod validate_only;
 
 impl Engine {
     pub fn execute(&mut self, sql: &str) -> Result<QueryResult, EngineError> {
@@ -635,10 +636,7 @@ impl Engine {
         // `discard_tx_on_panic` is a no-op (no shadow / writer version to drop) — exactly right:
         // nothing to roll back, just catch + survive. The whole result is produced inside the
         // catch (statement boundary only — no per-row cost).
-        #[cfg(feature = "std")]
         let result = self.catch_stmt_panic(|s| s.exec_select_cancel(stmt, cancel));
-        #[cfg(not(feature = "std"))]
-        let result = self.exec_select_cancel(stmt, cancel);
         self.current_tx = saved;
         if let Ok(QueryResult::Rows { rows, .. }) = &result {
             let n = rows.len() as u64;
@@ -975,10 +973,7 @@ impl Engine {
         // `exec_select_streaming` pushes every row through `emit` before it returns, so this one
         // statement-level catch covers the whole stream; a panic mid-stream leaves the partial
         // buffer plus `Err` the wire layer handles when `emit` fails
-        #[cfg(feature = "std")]
         let inner = self.catch_stmt_panic(|s| s.exec_select_streaming(stmt, cancel, &mut emit));
-        #[cfg(not(feature = "std"))]
-        let inner = self.exec_select_streaming(stmt, cancel, &mut emit);
         self.current_tx = saved;
         if let Ok(n) = &inner {
             let n = *n as u64;
@@ -1212,34 +1207,8 @@ impl Engine {
         }
     }
 
-    /// The `catch_unwind` firewall every statement entry runs under (`std` builds): a panic
-    /// becomes [`EngineError::Internal`]. Every uncommitted write is in the transaction's shadow
-    /// catalog, so dropping the shadow is the whole rollback, for the read-only prepared paths too.
-    #[cfg(feature = "std")]
-    fn catch_stmt_panic<T>(
-        &mut self,
-        run: impl FnOnce(&mut Self) -> Result<T, EngineError>,
-    ) -> Result<T, EngineError> {
-        extern crate std;
-        let (depths, entry) = (self.body_depths(), self.locals_entry());
-        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self)));
-        match caught {
-            Ok(result) => result,
-            Err(payload) => {
-                // the panic unwound past every `?`: drop the tx's shadow (an autocommit statement
-                // may have none yet), end what the bodies it left were in the middle of
-                let tx_id = self.current_tx.unwrap_or(IMPLICIT_TX);
-                self.discard_tx_on_panic(tx_id);
-                self.end_transaction_locals(Some(entry), true);
-                self.set_body_depths(depths);
-                Err(panic_payload_to_engine_error(payload.as_ref()))
-            }
-        }
-    }
-
     /// v7.38 Epic P (panic isolation) — simple-query path wrapper: run
     /// [`Self::execute_inner_with_cancel`] behind the shared [`Self::catch_stmt_panic`] firewall.
-    #[cfg(feature = "std")]
     fn execute_inner_catching(
         &mut self,
         sql: &str,
@@ -1248,52 +1217,17 @@ impl Engine {
         self.catch_stmt_panic(|s| s.execute_inner_with_cancel(sql, cancel))
     }
 
-    /// `no_std` variant — there is no unwinding runtime, so statement
-    /// execution runs directly with no catch.
-    #[cfg(not(feature = "std"))]
-    fn execute_inner_catching(
-        &mut self,
-        sql: &str,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        self.execute_inner_with_cancel(sql, cancel)
-    }
-
     /// v7.38 Epic P (panic isolation) — Slice 2: prepared / extended-query path wrapper. The
     /// extended-protocol path already holds a resolved [`Statement`] (no re-parse), so it cannot
     /// reuse the `&str`-taking [`Self::execute_inner_catching`]; instead it runs
     /// [`Self::execute_stmt_with_cancel`] behind the SAME shared [`Self::catch_stmt_panic`]
     /// firewall — identical rollback + error semantics, zero duplicated policy.
-    #[cfg(feature = "std")]
     fn execute_stmt_catching(
         &mut self,
         stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
         self.catch_stmt_panic(|s| s.execute_top_level(stmt, cancel))
-    }
-
-    /// `no_std` variant — there is no unwinding runtime, so statement
-    /// execution runs directly with no catch.
-    #[cfg(not(feature = "std"))]
-    fn execute_stmt_catching(
-        &mut self,
-        stmt: Statement,
-        cancel: CancelToken<'_>,
-    ) -> Result<QueryResult, EngineError> {
-        self.execute_top_level(stmt, cancel)
-    }
-
-    /// v7.38 Epic P — discard an in-flight tx's shadow after a caught panic, mirroring the state
-    /// cleanup of [`Engine::exec_rollback`] but infallibly. Drops the shadow catalog, marks the
-    /// tx's writer version aborted, and releases its row locks. Leaves the committed
-    /// `self.world.catalog` untouched (the COW model kept every uncommitted change inside the
-    /// shadow), so this is a full rollback of the panicked statement's work.
-    #[cfg(feature = "std")]
-    fn discard_tx_on_panic(&mut self, tx_id: TxId) {
-        self.abandon_tx(tx_id);
-        self.stmt_writer_version = None;
-        self.select_reads = None;
     }
 
     fn execute_inner_with_cancel(
@@ -2042,106 +1976,7 @@ impl Engine {
             | Statement::DropObjects { .. }
             | Statement::CreateConversion { .. }) => self.exec_conversion_statement(s),
             Statement::OwnedBy { roles, action } => self.exec_owned_by(&roles, &action),
-            Statement::ValidateOnly { kind, names } => {
-                use spg_sql::ast::ValidateOnlyKind as K;
-                match kind {
-                    K::SessionAuthorization => {
-                        for n in names {
-                            self.check_role_setting_names_a_role(&n)?;
-                        }
-                    }
-                    K::RoleName => {
-                        for n in names {
-                            if !self.role_exists(n.as_str()) {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "role \"{n}\" does not exist"
-                                )));
-                            }
-                        }
-                    }
-                    // PG18 refuses this whatever it names, because no label provider is loaded —
-                    // and SPG has none either, so the refusal is the honest answer rather than a
-                    // stand-in. v7.39 (round 697) — one list answers both, which is why these and
-                    // `pg_extension` cannot disagree.
-                    //
-                    // an extension SPG lacks is a WARNING, not PG's error, so a dump that restores
-                    // today keeps restoring; the ones it has install and remove, see `extension`
-                    K::ExtensionAvailable => {
-                        let modified_catalog = self.exec_create_extension(&names)?;
-                        return Ok(QueryResult::CommandOk {
-                            affected: 0,
-                            modified_catalog,
-                        });
-                    }
-                    K::ExtensionInstalled => {
-                        let modified_catalog = self.exec_drop_extension(&names)?;
-                        return Ok(QueryResult::CommandOk {
-                            affected: 0,
-                            modified_catalog,
-                        });
-                    }
-                    // v7.39 (round 708) — ALTER TYPE's no-op forms validate
-                    // the name against the three user-type catalogs.
-                    K::TypeName => {
-                        for n in &names {
-                            let cat = self.active_catalog();
-                            if !cat.enum_types().contains_key(n)
-                                && !cat.domain_types().contains_key(n)
-                                && !cat.composite_types().contains_key(n)
-                            {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "type \"{n}\" does not exist"
-                                )));
-                            }
-                            self.require_type_owner(n, n)?;
-                        }
-                    }
-                    K::LanguageName => self.drop_language(&names)?,
-                    K::LanguageExists => self.alter_language(&names)?,
-                    K::EventTriggerName => {
-                        if let Some(n) = names.first() {
-                            return Err(EngineError::Unsupported(alloc::format!(
-                                "event trigger \"{n}\" does not exist"
-                            )));
-                        }
-                    }
-                    K::TablespaceName => self.tablespace_named(&names)?,
-                    K::AccessMethodName => self.drop_access_method_stub(&names)?,
-                    K::AccessMethodCreated => {
-                        self.create_access_method_stub(names.first().map_or("", String::as_str))?;
-                    }
-                    K::LargeObjectOid => {
-                        if let Some(n) = names.first() {
-                            let oid: u32 = n.parse().unwrap_or(0);
-                            if self.active_catalog().large_object(oid).is_none() {
-                                return Err(EngineError::Unsupported(alloc::format!(
-                                    "large object {n} does not exist"
-                                )));
-                            }
-                        }
-                    }
-                    // see ValidateOnlyKind::ForeignInfra for why this warns, not refuses
-                    K::ForeignInfra => {
-                        self.warning(alloc::string::String::from(
-                            "foreign-data infrastructure is not provided by this build; \
-                             SPG accepts the statement so a dump restores, but no foreign \
-                             server, wrapper or table it defines will function",
-                        ));
-                    }
-                    K::TablespaceLocation => {
-                        self.create_tablespace_stub(names.first().map_or("", String::as_str))?;
-                    }
-                    K::SecurityLabel => {
-                        return Err(EngineError::Unsupported(alloc::string::String::from(
-                            "no security label providers have been loaded",
-                        )));
-                    }
-                }
-                Ok(QueryResult::CommandOk {
-                    affected: 0,
-                    modified_catalog: false,
-                })
-            }
+            Statement::ValidateOnly { kind, names } => self.exec_validate_only(kind, &names),
             Statement::DropDatabase {
                 name,
                 if_exists,

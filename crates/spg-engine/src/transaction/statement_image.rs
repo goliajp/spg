@@ -82,13 +82,16 @@ impl Engine {
         // a copy made at BEGIN takes what committed before the snapshot
         self.maybe_rc_rebase()?;
         let commit_seq = self.shared.commits.lock().seq;
+        // the snapshot it held is gone
+        self.release_floor(tx);
         let snapshot = match self.sess().current_isolation_level {
-            L::RepeatableRead | L::Serializable => Some(self.current_snapshot()),
+            L::RepeatableRead | L::Serializable => Some(self.kept_snapshot(tx)),
             L::ReadUncommitted | L::ReadCommitted => None,
         };
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             // what committed before this snapshot is no conflict
             st.begin_commit_seq = commit_seq;
+            st.holds_floor = snapshot.is_some();
             st.cached_snapshot = snapshot;
         }
         Ok(())

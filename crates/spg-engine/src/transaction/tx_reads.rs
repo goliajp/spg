@@ -61,7 +61,7 @@ impl Engine {
     }
 
     /// 9.2.0 — record what other connections may read of `tx_id` (see
-    /// `shared::TxSummary`); again whenever its isolation, access mode or held snapshot changes.
+    /// `shared::TxSummary`); again whenever its isolation or access mode changes.
     pub(crate) fn publish_tx(&self, tx_id: TxId) {
         let Some(st) = self.tx_catalogs.get(&tx_id) else {
             return;
@@ -69,7 +69,6 @@ impl Engine {
         let summary = crate::shared::TxSummary {
             serializable_rw: st.isolation == spg_sql::ast::IsolationLevel::Serializable
                 && !st.read_only,
-            snapshot_version: st.cached_snapshot.as_ref().map(|s| s.version),
             xact_start_us: st.xact_start_micros,
         };
         self.shared.open_txs.lock().insert(tx_id, summary);
@@ -84,8 +83,13 @@ impl Engine {
             .lock()
             .implicit_dependencies
             .remove(&tx_id);
-        self.forget_exported_snapshots(tx_id);
-        self.tx_catalogs.remove(&tx_id)
+        let exported = self.forget_exported_snapshots(tx_id);
+        let state = self.tx_catalogs.remove(&tx_id);
+        // after the exports, which others import only while this holds
+        if exported || state.as_ref().is_some_and(|st| st.holds_floor) {
+            self.release_floor(tx_id);
+        }
+        state
     }
 
     /// The read/write antidependency Snapshot Isolation cannot see.

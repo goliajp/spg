@@ -214,9 +214,9 @@ impl Engine {
         }
         // a VOLATILE one sees what the statement has written so far
         let volatile = u32::from(def.volatility == spg_storage::FN_VOLATILE);
-        self.volatile_calls.fetch_add(volatile, Relaxed);
+        self.stmt.volatile_calls.fetch_add(volatile, Relaxed);
         let mut e = self.cte_engine(self.active_catalog().clone(), Some(runs_as));
-        self.volatile_calls.fetch_sub(volatile, Relaxed);
+        self.stmt.volatile_calls.fetch_sub(volatile, Relaxed);
         e.sess_mut().prepared_statements = Arc::clone(&self.sess().prepared_statements);
         let params = &mut e.sess_mut().session_params;
         params.remove(crate::session::VIEW_OWNER_KEY);

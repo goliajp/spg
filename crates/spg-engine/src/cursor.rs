@@ -329,11 +329,15 @@ impl crate::Engine {
                 };
                 let scols = t.schema().columns.clone();
                 let columns = self.lazy_columns(sel, &scols, &alias)?;
+                let snapshot = match self.own_open_tx() {
+                    Some(tx) => self.snapshot_for_cursor(tx),
+                    None => self.current_snapshot(),
+                };
                 let lz = LazyScan {
                     stmt: sel.clone(),
                     table,
                     alias,
-                    snapshot: self.current_snapshot(),
+                    snapshot,
                     last_rowid: None,
                     slot_hint: 0,
                     done: false,

@@ -16977,7 +16977,7 @@ pub(crate) fn call_user_function<'v>(
     // a VOLATILE function sees what the statement calling it has written
     let volatile = def.volatility == spg_storage::FN_VOLATILE;
     let engine = ctx.engine.filter(|_| volatile);
-    let calls = engine.map(|e| &e.volatile_calls);
+    let calls = engine.map(|e| &e.stmt.volatile_calls);
     calls.inspect(|c| _ = c.fetch_add(1, core::sync::atomic::Ordering::Relaxed));
     let r = sql_frame::framed(def, args, || call_user_function_body(def, args, ctx));
     calls.inspect(|c| _ = c.fetch_sub(1, core::sync::atomic::Ordering::Relaxed));

@@ -54,8 +54,11 @@ impl Engine {
         let id = alloc::format!("{:08X}-{:08X}-1", self.session_id(), seq);
         if let Some(owner) = self.current_tx.filter(|t| self.tx_catalogs.contains_key(t)) {
             let exported = Exported {
+                // the importer reads this copy, which no vacuum touches: a
+                // floor held late, for a view the statement took before
+                // others committed and vacuumed, loses it no row
                 catalog: self.active_catalog().clone(),
-                snapshot: self.current_snapshot(),
+                snapshot: self.kept_snapshot(owner),
                 owner,
             };
             self.shared
@@ -66,12 +69,13 @@ impl Engine {
         id
     }
 
-    /// The snapshots transaction `tx` exported, which end with it.
-    pub(crate) fn forget_exported_snapshots(&self, tx: TxId) {
-        self.shared
-            .exported_snapshots
-            .lock()
-            .retain(|_, e| e.owner != tx);
+    /// The snapshots transaction `tx` exported, which end with it; whether
+    /// there were any.
+    pub(crate) fn forget_exported_snapshots(&self, tx: TxId) -> bool {
+        let mut exported = self.shared.exported_snapshots.lock();
+        let before = exported.len();
+        exported.retain(|_, e| e.owner != tx);
+        exported.len() < before
     }
 
     /// `SET TRANSACTION SNAPSHOT 'id'`, refused as PostgreSQL 18.6 refuses it.
@@ -113,7 +117,12 @@ impl Engine {
             ));
         }
         let (catalog, mut snapshot) = match self.shared.exported_snapshots.lock().get(id) {
-            Some(e) => (e.catalog.clone(), e.snapshot.clone()),
+            // held here before the exporter, which this lock keeps from
+            // ending, lets go
+            Some(e) => {
+                self.hold_floor(tx, e.snapshot.oldest_active);
+                (e.catalog.clone(), e.snapshot.clone())
+            }
             None => {
                 return Err(raised(
                     "42704",

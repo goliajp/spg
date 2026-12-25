@@ -489,13 +489,8 @@ impl Engine {
         self.sess_mut().current_tx_deferrable = modes
             .deferrable
             .unwrap_or_else(|| self.default_deferrable());
-        // v7.37.15 Phase C — allocate the tx's writer version FIRST (before caching any snapshot).
-        // Concurrent readers that build snapshots between now and COMMIT see this version in
-        // `in_progress`, so they don't observe the tx's uncommitted writes. Ordering matters for
-        // Phase C.3: `current_snapshot` stamps the reader's own `tx_id` from `tx_writer_versions`,
-        // so the version must be registered before the RR/SER snapshot is cached below — otherwise
-        // the cached snapshot would carry `tx_id = 0` and the tx would not recognise its own
-        // writes.
+        // the writer version first: a reader's snapshot counts it in flight, and the
+        // snapshot cached below takes its tx_id from tx_writer_versions
         let v = self.begin_writer_version();
         self.tx_writer_versions.insert(tx_id, v);
         // before the snapshot: one that commits between them is a conflict
@@ -503,7 +498,7 @@ impl Engine {
         // REPEATABLE READ and SERIALIZABLE keep the snapshot taken here
         let cached_snapshot = match self.sess().current_isolation_level {
             spg_sql::ast::IsolationLevel::RepeatableRead
-            | spg_sql::ast::IsolationLevel::Serializable => Some(self.current_snapshot()),
+            | spg_sql::ast::IsolationLevel::Serializable => Some(self.kept_snapshot(tx_id)),
             spg_sql::ast::IsolationLevel::ReadUncommitted
             | spg_sql::ast::IsolationLevel::ReadCommitted => None,
         };
@@ -529,6 +524,7 @@ impl Engine {
                 isolation: self.sess().current_isolation_level,
                 read_only: self.sess().current_tx_read_only,
                 deferrable: self.sess().current_tx_deferrable,
+                holds_floor: cached_snapshot.is_some(),
                 cached_snapshot,
                 touched_tables: alloc::collections::BTreeSet::new(),
                 stmt_names: alloc::collections::BTreeSet::new(),
@@ -587,8 +583,7 @@ impl Engine {
             let tx_id = self
                 .current_tx
                 .ok_or_else(|| EngineError::NoActiveTransaction)?;
-            self.abandon_tx(tx_id);
-            self.rollback_tx_gucs(tx_id);
+            self.refuse_commit(tx_id);
             // v7.39 (read01 round 118, B3) — a failed COMMIT ends the tx too.
             self.sess_mut().current_isolation_level = self.default_isolation_level();
             self.sess_mut().current_tx_read_only = self.tx_default_read_only();
@@ -777,8 +772,7 @@ impl Engine {
             match conflict {
                 Some(detail) => {
                     // Roll the tx back (PG: a failed COMMIT ends the tx).
-                    self.abandon_tx(tx_id);
-                    self.rollback_tx_gucs(tx_id);
+                    self.refuse_commit(tx_id);
                     return Err(EngineError::SerializationFailure(detail));
                 }
                 None => {
@@ -925,8 +919,7 @@ impl Engine {
             }
             let orphaned = || self.orphans_at_commit(tx_id, &versions);
             if let Some(detail) = fk_conflict.or_else(orphaned) {
-                self.abandon_tx(tx_id);
-                self.rollback_tx_gucs(tx_id);
+                self.refuse_commit(tx_id);
                 return Err(EngineError::SerializationFailure(detail));
             }
         }
@@ -941,8 +934,7 @@ impl Engine {
             if self.world.is_shared() {
                 return Err(EngineError::NeedsWriteSection);
             }
-            self.abandon_tx(tx_id);
-            self.rollback_tx_gucs(tx_id);
+            self.refuse_commit(tx_id);
             return Err(e);
         }
         // 9.2.0 (N4c) — next to readers, an in-place transaction stops

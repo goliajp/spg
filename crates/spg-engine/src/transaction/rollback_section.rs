@@ -100,6 +100,14 @@ impl Engine {
         self.take_back_tx(tx_id);
     }
 
+    /// The COMMIT of `tx_id` is refused, which ends the transaction as its
+    /// ROLLBACK would: that one, sent next, finds nothing open.
+    pub(crate) fn refuse_commit(&mut self, tx_id: TxId) {
+        self.abandon_tx(tx_id);
+        self.rollback_tx_gucs(tx_id);
+        self.cursors_on_rollback();
+    }
+
     /// [`Self::abandon_tx`] where the rows it takes back may be written:
     /// alone, or (a ROLLBACK that [`Self::rollback_fits_here`]) in a row
     /// section over them or next to readers when there are none.

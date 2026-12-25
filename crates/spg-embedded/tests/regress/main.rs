@@ -60,6 +60,7 @@ mod replay_older_stored_calls_920;
 mod returning_durability_round180;
 mod routine_commit_crash_920;
 mod srf_nested_types_920;
+mod statement_frame_restart_920;
 mod sync_commit_guc_round171;
 mod text_typed_columns_920;
 mod timestamptz_literal_zone_920;
