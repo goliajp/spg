@@ -259,11 +259,9 @@ fi
 # the PUBLISHED image, minutes after the crates became permanent. The
 # panel found it; it just found it too late to matter.
 #
-# The candidate is built from the binaries the preflight gate already
-# produced, native architecture only — the panel exercises the code, not
-# the architecture, and the multi-arch build below still publishes both.
-# Same shape CI has used since v7.29 (`Dockerfile.ci`), which is where
-# this should have been copied from the first time.
+# The candidate is built from source by ./Dockerfile, for the native
+# architecture only — the panel exercises the code, not the architecture,
+# and the multi-arch build below still publishes both.
 #
 # `--fast` does not skip this. `--fast` trades the heavy re-run of the
 # battery for the narrow gate; it was never meant to trade away the

@@ -14,9 +14,10 @@
 # entrypoint, CMD).
 #
 # Build (from repo root):
+#   rust=$(sed -n 's/^ARG RUST_VERSION=//p' Dockerfile)
 #   docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src" -w /src \
 #     -e CARGO_TARGET_DIR=/src/target/bookworm \
-#     rust:1.96-slim-bookworm sh -c 'RUSTUP_TOOLCHAIN=$RUST_VERSION \
+#     "rust:${rust}-slim-bookworm" sh -c 'RUSTUP_TOOLCHAIN=$RUST_VERSION \
 #     cargo build --release --locked --bin spg-server --bin spg --bin pg_isready'
 #   mkdir -p target/ci-image
 #   cp target/bookworm/release/{spg-server,spg,pg_isready} target/ci-image/
@@ -35,5 +36,6 @@ WORKDIR /data
 USER nonroot:nonroot
 
 ENV SPG_PG_ADDR=0.0.0.0:5432
+ENV LANG=en_US.utf8
 ENTRYPOINT ["/usr/local/bin/spg-server"]
 CMD ["0.0.0.0:5544", "/data/spg.db", "-", "/data/wal.log"]
