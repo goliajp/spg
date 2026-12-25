@@ -82,7 +82,7 @@ impl Engine {
             }
             Via::Set => return Ok(()),
         };
-        if self.is_superuser() {
+        if self.is_superuser() || self.applies_default() {
             return Ok(());
         }
         let roles = self.effective_users().effective_roles(self.current_role());
@@ -92,8 +92,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Apply the settings a connection asked for at startup, as SET does;
-    /// the first one refused is the error.
+    /// Apply the settings a connection asked for at startup, as SET does and
+    /// with the login's rights, so once it is verified; the first one refused
+    /// is the error.
     pub fn apply_startup_settings(
         &mut self,
         settings: &[(String, String)],

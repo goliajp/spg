@@ -573,40 +573,11 @@ impl Engine {
         database: &str,
         role: &str,
     ) {
-        for (k, v) in boot {
-            self.apply_default(k.clone(), v.clone());
-        }
-        self.apply_db_role_settings(database, role);
+        self.apply_defaults(boot, database, role);
     }
 
     pub fn apply_db_role_settings(&mut self, database: &str, role: &str) {
-        let scopes: alloc::vec::Vec<(alloc::string::String, alloc::string::String)> = alloc::vec![
-            (alloc::string::String::new(), alloc::string::String::new()),
-            (
-                alloc::string::String::from(database),
-                alloc::string::String::new()
-            ),
-            (
-                alloc::string::String::new(),
-                alloc::string::String::from(role)
-            ),
-            (
-                alloc::string::String::from(database),
-                alloc::string::String::from(role)
-            ),
-        ];
-        let mut apply: alloc::vec::Vec<(alloc::string::String, alloc::string::String)> =
-            alloc::vec::Vec::new();
-        for key in &scopes {
-            if let Some(params) = self.active_catalog().db_role_settings().get(key) {
-                for (k, v) in params {
-                    apply.push((k.clone(), v.clone()));
-                }
-            }
-        }
-        for (k, v) in apply {
-            self.apply_default(k, v);
-        }
+        self.apply_defaults(&[], database, role);
     }
 
     /// v7.39 (tz epic) — per-statement session TimeZone snapshot for

@@ -61,7 +61,11 @@ fn unknown(name: &str) -> String {
 }
 
 /// The same statement by Parse, Bind and Execute.
-fn extended(s: &mut TcpStream, sql: &str, params: &[&str]) -> Result<Vec<String>, String> {
+pub(crate) fn extended(
+    s: &mut TcpStream,
+    sql: &str,
+    params: &[&str],
+) -> Result<Vec<String>, String> {
     send_parse(s, "", sql);
     send_bind_text(s, "", "", params);
     send_execute(s, "");
@@ -102,6 +106,29 @@ fn neither_protocol_sets_or_reads_an_internal_name() {
         if user == "eve" {
             let denied = q(&mut s, "UPDATE secret SET v = 2").unwrap_err();
             assert_eq!(denied, "42501 permission denied for table secret");
+        }
+    }
+}
+
+/// A stored `sql_mode` gives a PostgreSQL session MySQL's dialect, not
+/// MySQL's refusals.
+#[test]
+fn a_postgresql_session_with_a_sql_mode_is_refused_in_its_own_words() {
+    let (_child, pg, _) = server();
+    let mut s = scram_login(&pg, "eve", "pw");
+    ok(&mut s, "ALTER ROLE eve SET sql_mode = ''");
+    let mut s = scram_login(&pg, "eve", "pw");
+    assert_eq!(ok(&mut s, "SHOW sql_mode"), [""]);
+    for name in NAMES {
+        let want = Err(unknown(name));
+        for sql in [
+            format!("SET {name} = 'su'"),
+            format!("RESET {name}"),
+            format!("SHOW {name}"),
+            format!("SELECT set_config('{name}', 'su', false)"),
+        ] {
+            assert_eq!(q(&mut s, &sql), want, "{sql}");
+            assert_eq!(extended(&mut s, &sql, &[]), want, "{sql}");
         }
     }
 }
@@ -388,12 +415,28 @@ fn a_server_does_not_boot_with_an_internal_name() {
 }
 
 /// A MySQL connection logged in with a password.
-fn mysql_login(addr: &str, user: &str) -> TcpStream {
+pub(crate) fn mysql_login(addr: &str, user: &str) -> TcpStream {
+    mysql_login_as(addr, user, None)
+}
+
+/// [`mysql_login`], naming the database `db`.
+pub(crate) fn mysql_login_to(addr: &str, user: &str, db: &str) -> TcpStream {
+    mysql_login_as(addr, user, Some(db))
+}
+
+fn mysql_login_as(addr: &str, user: &str, db: Option<&str>) -> TcpStream {
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     let (_, greeting) = my::read_packet(&mut s);
     let resp = my::mysql_native_response(&my::extract_scramble(&greeting), "pw");
-    let payload = my::build_handshake_response(user, &resp, "mysql_native_password");
+    let plugin = "mysql_native_password";
+    let mut payload = my::build_handshake_response(user, &resp, plugin);
+    if let Some(db) = db {
+        // the database's name goes before the plugin's
+        payload = my::build_handshake_response(user, &resp, &format!("{db}\0{plugin}"));
+        // CLIENT_CONNECT_WITH_DB
+        payload[0] |= 0x08;
+    }
     my::write_packet(&mut s, 1, &payload);
     let (_, p) = my::read_packet(&mut s);
     assert_eq!(p[0], 0x00, "{user} could not log in: {p:?}");

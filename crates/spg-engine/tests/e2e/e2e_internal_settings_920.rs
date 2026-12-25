@@ -204,6 +204,65 @@ fn a_role_or_a_database_keeps_no_internal_name() {
     assert!(err.contains(&unknown("__spg_current_role")), "{err}");
 }
 
+/// Why each default a login of `role` was not given was left out.
+fn left_out(e: &mut Engine, role: &str) -> Vec<String> {
+    (e.apply_defaults(&[], "spg", role).iter())
+        .map(|err| {
+            let (code, msg) = spg_engine::sqlstate::error_to_wire(err);
+            format!("{code} {msg}")
+        })
+        .collect()
+}
+
+/// The code of a default left out is the one `SET` answers with, 55P02 here;
+/// the value of `temp_tablespaces` is kept though no tablespace has the name.
+#[test]
+fn a_default_left_out_keeps_the_code_set_answers_with() {
+    let mut catalog = session("eve").catalog().clone();
+    for (name, value) in [
+        ("log_connections", "on"),
+        ("temp_tablespaces", "nosuch"),
+        ("work_mem", "abc"),
+    ] {
+        catalog.set_db_role_setting("", "eve", name, Some(value));
+    }
+    let mut e = Engine::restore(catalog);
+    e.set_session_user("eve");
+    e.set_session_authenticated();
+    assert_eq!(
+        left_out(&mut e, "eve"),
+        [
+            "55P02 parameter \"log_connections\" cannot be set after connection start",
+            "22023 invalid value for parameter \"work_mem\": \"abc\"",
+        ]
+    );
+    assert_eq!(ok(&mut e, "SHOW temp_tablespaces"), "nosuch");
+    let set = ask(&mut e, "SET temp_tablespaces = 'nosuch'").unwrap_err();
+    assert_eq!(set, "42704 tablespace \"nosuch\" does not exist");
+}
+
+/// In a program's own session a stored `sql_mode` does not decide what the
+/// defaults after it may set; a MySQL session's own rights do.
+#[test]
+fn a_stored_sql_mode_changes_no_right_of_the_defaults_after_it() {
+    for (mysql, want) in [(false, "replica"), (true, "origin")] {
+        let mut e = session("su");
+        ok(&mut e, "ALTER ROLE eve SET sql_mode = ''");
+        ok(
+            &mut e,
+            "ALTER ROLE eve SET session_replication_role = 'replica'",
+        );
+        let stored = ok(&mut e, "SELECT setconfig FROM pg_db_role_setting");
+        assert_eq!(stored, "{sql_mode=,session_replication_role=replica}");
+        e.set_session_user("eve");
+        e.set_session_authenticated();
+        e.set_mysql_dialect(mysql);
+        e.apply_db_role_settings("spg", "eve");
+        assert_eq!(ok(&mut e, "SHOW sql_mode"), "");
+        assert_eq!(ok(&mut e, "SHOW session_replication_role"), want);
+    }
+}
+
 /// A catalog written before these names were refused may hold them.
 #[test]
 fn a_stored_internal_name_is_neither_applied_nor_shown() {
@@ -221,8 +280,10 @@ fn a_stored_internal_name_is_neither_applied_nor_shown() {
         }
     });
     e.set_session_user("eve");
-    e.apply_db_role_settings("spg", "eve");
     e.set_session_authenticated();
+    let left_out = left_out(&mut e, "eve");
+    let why = format!("42704 {}", unknown("__spg_current_role"));
+    assert_eq!(left_out, [why.clone(), why]);
     assert!(who(&mut e).starts_with("eve/eve/"));
     assert_eq!(ok(&mut e, "SHOW work_mem"), "7MB");
     assert_eq!(

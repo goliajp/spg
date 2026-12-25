@@ -438,6 +438,15 @@ the current build; this file is a release-organized view.
 - What `ALTER ROLE ... SET`, `ALTER DATABASE ... SET` or `-c` gives a session
   is now set exactly as it was stored. A `search_path` of several schemas
   stored there is no longer taken for the name of one.
+- The settings a PostgreSQL client asks for when it connects, in `options` or
+  as startup parameters, are applied after its login is verified, with the
+  rights of that login. As in PostgreSQL 18.6, one that only a superuser may
+  change ends the connection of any other role with 42501, `permission denied
+  to set parameter`, unless the role was granted `SET` on it, and beside a
+  wrong password no setting is looked at. SPG 9.1.0 has this fault.
+- A value stored by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` that
+  cannot be applied when a PostgreSQL client connects gives it a warning, as
+  in PostgreSQL 18.6; it was left out in silence.
 
 ## [9.1.0] — 2026-09-24
 

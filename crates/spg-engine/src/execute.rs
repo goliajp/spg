@@ -2465,7 +2465,7 @@ impl Engine {
                 | spg_sql::ast::SetValue::Ident(s)
                 | spg_sql::ast::SetValue::Number(s) = &value
                 {
-                    crate::guc_values::validate(&name, s)?;
+                    self.validate_setting(&name, s)?;
                     // v7.39 (tz epic) — timezone accepts UTC / fixed offsets / abbreviations
                     // (resolve_zone_offset) and IANA names (host tzdb); anything else is PG's
                     // invalid-parameter error. Named zones store their canonical spelling (SHOW

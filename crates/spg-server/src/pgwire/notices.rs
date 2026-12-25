@@ -62,6 +62,20 @@ pub(super) fn send_notice(
     msg: &str,
     position: Option<usize>,
 ) -> std::io::Result<()> {
+    let (main, ..) = spg_engine::sqlstate::split_detail_and_hint(msg);
+    let (main, _) = spg_engine::error_fields::take_named(main);
+    let code = spg_engine::sqlstate::notice_sqlstate(severity, main);
+    send_as(stream, severity, code, msg, position)
+}
+
+/// [`send_notice`] with a SQLSTATE of the caller's.
+pub(super) fn send_as(
+    stream: &mut dyn Write,
+    severity: spg_engine::NoticeSeverity,
+    code: &str,
+    msg: &str,
+    position: Option<usize>,
+) -> std::io::Result<()> {
     let mut body = Vec::new();
     body.push(b'S');
     body.extend_from_slice(severity.as_pg_str().as_bytes());
@@ -75,7 +89,7 @@ pub(super) fn send_notice(
     let position = position.and_then(script::in_message).map(|p| p.to_string());
     let (main, named) = spg_engine::error_fields::take_named(main);
     body.push(b'C');
-    body.extend_from_slice(spg_engine::sqlstate::notice_sqlstate(severity, main).as_bytes());
+    body.extend_from_slice(code.as_bytes());
     body.push(0);
     for (code, text) in [
         (b'M', Some(main)),

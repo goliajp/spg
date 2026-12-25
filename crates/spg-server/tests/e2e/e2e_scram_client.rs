@@ -22,11 +22,21 @@ pub(crate) fn pg_msg(s: &mut TcpStream) -> (u8, Vec<u8>) {
 }
 
 pub(crate) fn send_startup(s: &mut TcpStream, user: &str) {
+    send_startup_with(s, user, &[]);
+}
+
+/// [`send_startup`], asking for `params` too.
+fn send_startup_with(s: &mut TcpStream, user: &str, params: &[(&str, &str)]) {
     let mut body = Vec::new();
     body.extend_from_slice(&196_608u32.to_be_bytes());
     body.extend_from_slice(b"user\0");
     body.extend_from_slice(user.as_bytes());
-    body.extend_from_slice(b"\0\0");
+    body.push(0);
+    for part in params.iter().flat_map(|(k, v)| [k, v]) {
+        body.extend_from_slice(part.as_bytes());
+        body.push(0);
+    }
+    body.push(0);
     let total = (body.len() + 4) as u32;
     let mut out = Vec::new();
     out.extend_from_slice(&total.to_be_bytes());
@@ -50,6 +60,17 @@ pub(crate) fn scram_login(addr: &str, user: &str, password: &str) -> TcpStream {
 
 /// [`scram_login`], answering a refusal as `CODE message`.
 pub(crate) fn try_scram_login(addr: &str, user: &str, password: &str) -> Result<TcpStream, String> {
+    login_with(addr, user, password, &[]).map(|(s, _)| s)
+}
+
+/// [`try_scram_login`], the startup packet asking for `params`; with the
+/// WARNINGs and NOTICEs the login raised.
+pub(crate) fn login_with(
+    addr: &str,
+    user: &str,
+    password: &str,
+    params: &[(&str, &str)],
+) -> Result<(TcpStream, Vec<String>), String> {
     let refused = |body: &[u8]| {
         let field = |t: u8| {
             body.split(|c| *c == 0)
@@ -61,7 +82,8 @@ pub(crate) fn try_scram_login(addr: &str, user: &str, password: &str) -> Result<
     };
     let mut s = common::connect_to(addr);
     s.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
-    send_startup(&mut s, user);
+    send_startup_with(&mut s, user, params);
+    let mut raised = Vec::new();
     let (ty, body) = pg_msg(&mut s);
     if ty == b'E' {
         return Err(refused(&body));
@@ -73,7 +95,8 @@ pub(crate) fn try_scram_login(addr: &str, user: &str, password: &str) -> Result<
         loop {
             let (ty, body) = pg_msg(&mut s);
             match ty {
-                b'Z' => return Ok(s),
+                b'Z' => return Ok((s, raised)),
+                b'N' => raised.push(refused(&body)),
                 b'E' => return Err(refused(&body)),
                 _ => {}
             }
@@ -121,7 +144,8 @@ pub(crate) fn try_scram_login(addr: &str, user: &str, password: &str) -> Result<
     loop {
         let (ty, body) = pg_msg(&mut s);
         match ty {
-            b'Z' => return Ok(s),
+            b'Z' => return Ok((s, raised)),
+            b'N' => raised.push(refused(&body)),
             b'E' => return Err(refused(&body)),
             _ => {}
         }

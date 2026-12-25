@@ -44,6 +44,7 @@ mod rule_rows;
 mod script;
 mod select_road;
 mod split;
+mod startup_settings;
 mod statement_names;
 mod statement_position;
 mod tags;
@@ -1273,28 +1274,6 @@ fn run_pg_session(
         .or_else(|| crate::handles::read(state).ok()?.home_database())
         .unwrap_or_default();
 
-    // v7.40.11 — the settings this connection asked for at connect
-    // time, from both channels PostgreSQL offers.
-    //
-    // The startup packet's own keys are GUCs except for the four the protocol reserves; `options`
-    // carries the same `-c name=value` pairs a command line does, which is what `PGOPTIONS`,
-    // `?options=` in a URL, `PgConnectOptions::options` and pgbouncer's per-pool settings all
-    // produce.
-    let mut requested_settings: Vec<(String, String)> = Vec::new();
-    for (k, v) in &params {
-        if matches!(
-            k.as_str(),
-            "user" | "database" | "replication" | "options" | "client_encoding_is_reserved"
-        ) {
-            continue;
-        }
-        requested_settings.push((k.clone(), v.clone()));
-    }
-    if let Some((_, opts)) = params.iter().find(|(k, _)| k == "options") {
-        requested_settings.extend(parse_startup_options(opts));
-    }
-    let mut startup_setting_error: Option<(String, String)> = None;
-
     // v6.5.2 — register this connection in the activity registry. Removed when `_conn_guard` drops
     // at function exit. v7.39 (round 283) — one TX slot per connection, so two clients can hold
     // open transactions at the same time.
@@ -1346,28 +1325,6 @@ fn run_pg_session(
         if !startup_db.is_empty() {
             e.set_session_database(&startup_db);
         }
-        // PostgreSQL's order, lowest first: the server's `-c` settings, the
-        // ALTER DATABASE / ROLE SET defaults, then the startup packet's
-        // (sqlx sends extra_float_digits, a pooled client its search_path)
-        e.apply_server_defaults(&state.boot_gucs, &startup_db, &user);
-        // The startup packet's own settings, as data, never pasted into a SET: asyncpg's
-        // client_encoding arrives as `'utf-8'`, quotes included, and a value with a quote or a
-        // semicolon must not become a statement of the client's choosing.
-        if let Err(err) = e.apply_startup_settings(&requested_settings) {
-            let (code, msg) = engine_error_to_wire(&err);
-            startup_setting_error = Some((code.into_owned(), msg));
-        }
-    }
-    // A setting the server cannot apply refuses the CONNECTION, which is what PostgreSQL does and
-    // what the reporter asked for: "applied, or the connection is refused with an error naming what
-    // was not applied". The engine's own sentence and SQLSTATE, not a second diagnosis written
-    // here. PostgreSQL says `unrecognized configuration parameter "x"` for a name it does not know
-    // and `invalid value for parameter "x": "y"` for a value it will not take, and so does the
-    // engine — a wrapper that asserted the first for both reported a recognised parameter as
-    // unrecognised.
-    if let Some((sqlstate, msg)) = startup_setting_error {
-        send_fatal(stream, &sqlstate, &msg)?;
-        return Ok(());
     }
 
     // v7.39 (read01 pgstatfuncs.c) — stamp this connection's pid into the
@@ -1519,6 +1476,10 @@ fn run_pg_session(
     send_msg(stream, b'R', &0u32.to_be_bytes())?;
     if let Some((code, msg)) = crate::login_limits::database_refusal(state, &params) {
         send_fatal(stream, code, &msg)?;
+        return Ok(());
+    }
+    // now that the login is who it says it is, what it may set
+    if !startup_settings::apply(stream, state, &conn_state, &params)? {
         return Ok(());
     }
     // the sixteen ParameterStatus pairs PostgreSQL 18.6 sends, the session's
@@ -8931,56 +8892,4 @@ mod tests {
             spg_storage::Value::text("{11111111-1111-4111-8111-111111111111}")
         );
     }
-}
-
-/// v7.40.11 — the `options` startup parameter, which carries the same
-/// `-c name=value` pairs a command line does.
-///
-/// PostgreSQL's own rule: whitespace-separated, `-c name=value` or
-/// `--name=value`, and a backslash escapes the next character so a
-/// value may contain a space. Anything that is not one of those two
-/// shapes is ignored rather than fatal — `options` also carries
-/// non-GUC switches on the real server.
-fn parse_startup_options(opts: &str) -> Vec<(String, String)> {
-    let mut words: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    let mut escaped = false;
-    for ch in opts.chars() {
-        if escaped {
-            cur.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch.is_whitespace() {
-            if !cur.is_empty() {
-                words.push(core::mem::take(&mut cur));
-            }
-        } else {
-            cur.push(ch);
-        }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        let w = &words[i];
-        let pair = if w == "-c" {
-            i += 1;
-            words.get(i).cloned()
-        } else if let Some(rest) = w.strip_prefix("-c") {
-            Some(rest.to_string())
-        } else {
-            w.strip_prefix("--").map(ToString::to_string)
-        };
-        if let Some(p) = pair
-            && let Some((k, v)) = p.split_once('=')
-            && !k.is_empty()
-        {
-            out.push((k.to_string(), v.to_string()));
-        }
-        i += 1;
-    }
-    out
 }

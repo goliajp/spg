@@ -22,6 +22,9 @@ fn unscoped(key: &str) -> &str {
 /// The database a session is on.
 pub(crate) const DATABASE_KEY: &str = "spg.database";
 
+/// Present in a PostgreSQL session while a stored default applies.
+const DEFAULT_KEY: &str = "__spg_default";
+
 /// Whether `key` (lower case) names a setting of the engine's own. A dotted
 /// name is a client's to make up, as in PostgreSQL, but for these.
 pub(crate) fn is_internal(key: &str) -> bool {
@@ -105,17 +108,68 @@ impl Engine {
         }
     }
 
-    /// A setting a server, a database or a role gives its sessions. Run as
-    /// the statement itself, never as text made of it: the name is whatever
-    /// its writer put in quotes, and the login is not yet verified. One the
-    /// session cannot take is left out.
-    pub(crate) fn apply_default(&mut self, name: String, value: String) {
+    /// [`Self::apply_server_defaults`], answering why each default left out
+    /// was: a PostgreSQL client is warned of them.
+    #[doc(hidden)]
+    pub fn apply_defaults(
+        &mut self,
+        boot: &[(String, String)],
+        database: &str,
+        role: &str,
+    ) -> Vec<EngineError> {
+        let mut scopes = [("", ""), (database, ""), ("", role), (database, role)]
+            .map(|(d, r)| (String::from(d), String::from(r)))
+            .to_vec();
+        // a session on no named database has two scopes, not four
+        scopes.dedup();
+        let stored = self.active_catalog().db_role_settings();
+        let stored = scopes.iter().filter_map(|s| stored.get(s)).flatten();
+        let defaults: Vec<_> = boot.iter().chain(stored).cloned().collect();
+        // asked once, and of the port: a stored `sql_mode` changes the dialect
+        let s = self.sess();
+        let past_rights = !s.speaks_mysql || s.reader.postgresql;
+        (defaults.into_iter())
+            .filter_map(|(name, value)| self.apply_default(name, value, past_rights).err())
+            .collect()
+    }
+
+    /// Run as the statement itself, never as text made of it: the name is
+    /// whatever its writer put in quotes. A superuser's setting stored for a
+    /// role that may not set it applies, as in PostgreSQL 18.6
+    /// (`past_rights`); a MySQL client takes only what its own role may set.
+    fn apply_default(
+        &mut self,
+        name: String,
+        value: String,
+        past_rights: bool,
+    ) -> Result<(), EngineError> {
         let stmt = Statement::SetParameter {
             name,
             value: SetValue::String(value),
             local: false,
         };
-        let _ = self.execute_prepared(stmt, &[]);
+        if past_rights {
+            let params = &mut self.sess_settings_mut().session_params;
+            params.insert(String::from(DEFAULT_KEY), String::new());
+        }
+        let applied = self.execute_prepared(stmt, &[]).map(|_| ());
+        self.sess_settings_mut().session_params.remove(DEFAULT_KEY);
+        applied
+    }
+
+    /// Refuse a value the setting `name` cannot take. Of a stored default the
+    /// names of objects are not looked up, as when it was stored.
+    pub(crate) fn validate_setting(&self, name: &str, value: &str) -> Result<(), EngineError> {
+        if self.applies_default() {
+            return crate::guc_values::validate_stored(name, value).map(|_| ());
+        }
+        crate::guc_values::validate(name, value)
+    }
+
+    /// Whether the setting being applied is a stored default of a PostgreSQL
+    /// session.
+    pub(crate) fn applies_default(&self) -> bool {
+        self.sess().session_params.contains_key(DEFAULT_KEY)
     }
 
     /// What the session's statements may name now.
@@ -136,7 +190,8 @@ impl Engine {
             return None;
         }
         let key = unscoped(key);
-        Some(if self.sess().speaks_mysql {
+        let s = self.sess();
+        Some(if s.speaks_mysql && !s.reader.postgresql {
             alloc::format!("Unknown system variable '{key}'")
         } else {
             alloc::format!("unrecognized configuration parameter \"{key}\"")
