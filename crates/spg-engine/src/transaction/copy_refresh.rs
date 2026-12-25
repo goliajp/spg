@@ -82,7 +82,7 @@ impl Engine {
                 && st.aligned.get_by_key(&key).is_some()
                 && self.world.catalog.get_by_key(&key).is_none()
             {
-                st.catalog.drop_table_by_key(&key);
+                st.catalog.remove_table_unchanged(&key);
             }
         }
         self.fold_committed_rows_into_copy(None)?;

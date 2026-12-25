@@ -1,9 +1,42 @@
-//! What CREATE TABLE refuses or skips before it builds the table.
+//! What CREATE TABLE refuses or skips before it builds the table, and what it does after.
 
-use super::{CreateTableStatement, Engine, EngineError, duplicate_column_message, first_duplicate};
+use super::{
+    CreateTableStatement, Engine, EngineError, QueryResult, duplicate_column_message,
+    first_duplicate,
+};
 use alloc::string::String;
 
 impl Engine {
+    /// CREATE TABLE, then the names and sequences of the table it made. A table `IF NOT EXISTS`
+    /// found is not written, not even with the names it has: a transaction's copy of a table it
+    /// wrote is what its COMMIT installs, over the rows others committed to it. The two are told
+    /// apart by the key in the catalog: a table made elsewhere can have the new one's `rel_id`.
+    pub(crate) fn run_create_table(
+        &mut self,
+        mut stmt: CreateTableStatement,
+    ) -> Result<QueryResult, EngineError> {
+        stmt.temporary |= self.take_temp_schema(&mut stmt.name, &mut stmt.name_qualified);
+        let (name, qualified) = (stmt.name.clone(), stmt.name_qualified);
+        let found = |e: &Self| {
+            let table = e.active_catalog().get_written(&name, qualified)?;
+            Some(table.schema().name.clone())
+        };
+        let there = found(self);
+        let result = self.exec_create_table(stmt)?;
+        if let Some(key) = found(self).filter(|key| there.as_ref() != Some(key)) {
+            if self.sess().speaks_mysql {
+                self.name_mysql_checks(&key);
+                self.refuse_mysql_table(&key, None)?;
+            } else {
+                self.freeze_constraint_names(&key);
+                self.make_serial_sequences(&key);
+            }
+            self.note_index_builds(&key, None);
+        }
+        self.sync_index_oids();
+        Ok(result)
+    }
+
     /// A column named twice (case-insensitively, as in both engines), refused before anything
     /// is created.
     pub(super) fn refuse_repeated_column(

@@ -255,9 +255,7 @@ impl Catalog {
         let Some(table) = from.table_arc_by_key(key) else {
             return;
         };
-        if !self.set_table_arc_by_key(key, table.clone()) {
-            self.install_table(key, (*table).clone());
-        }
+        self.put_table_unchanged(key, table);
         let Some(table_oid) = from.oid_of(OidClass::Table, key) else {
             return;
         };

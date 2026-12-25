@@ -107,13 +107,37 @@ impl Catalog {
     /// search path applies, so a merge that walks keys removes the table it
     /// names and not another the session's path reaches first.
     pub fn drop_table_by_key(&mut self, key: &str) -> bool {
+        let dropped = self.remove_table_unchanged(key);
+        if dropped {
+            // v7.39 (round 496) — see `dirty_tables`. Recorded under the
+            // RESOLVED key, which is what a commit-time merge looks up.
+            self.dirty_tables.make_mut().insert(key.into());
+        }
+        dropped
+    }
+
+    /// Put `table` under `key`, new or not, and do not record it as changed:
+    /// how a transaction's copy takes what another session committed. A
+    /// table recorded is the transaction's own at its COMMIT, which would
+    /// undo what others do to it until then.
+    pub fn put_table_unchanged(&mut self, key: &str, table: Arc<Table>) {
+        if let Some(&idx) = self.by_name.get(key) {
+            self.tables[idx] = table;
+            return;
+        }
+        self.by_name
+            .make_mut()
+            .insert(key.into(), self.tables.len());
+        self.tables.push(table);
+    }
+
+    /// [`Self::drop_table_by_key`] for a table another session dropped: it is
+    /// not recorded as changed, as in [`Self::put_table_unchanged`].
+    pub fn remove_table_unchanged(&mut self, key: &str) -> bool {
         let key = String::from(key);
         let Some(idx) = self.by_name.make_mut().remove(&key) else {
             return false;
         };
-        // v7.39 (round 496) — see `dirty_tables`. Recorded under the
-        // RESOLVED key, which is what a commit-time merge looks up.
-        self.dirty_tables.make_mut().insert(key.clone());
         if let Some(table_oid) = self.oid_of(OidClass::Table, &key) {
             self.forget_table_children(table_oid);
         }
@@ -283,5 +307,50 @@ impl Catalog {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::sync::Arc;
+    use alloc::vec;
+
+    use crate::{Catalog, ColumnSchema, DataType, TableSchema};
+
+    fn with_table() -> Catalog {
+        let mut c = Catalog::new();
+        let columns = vec![ColumnSchema::new("i", DataType::Int, true)];
+        c.create_table(TableSchema::new("t", columns)).unwrap();
+        c.clear_dirty_tables();
+        c
+    }
+
+    #[test]
+    fn a_table_put_or_removed_unchanged_is_not_recorded() {
+        let from = with_table();
+        let table = from.table_arc_by_key("t").unwrap();
+        let mut c = Catalog::new();
+        c.put_table_unchanged("t", Arc::clone(&table));
+        assert!(Arc::ptr_eq(&c.table_arc_by_key("t").unwrap(), &table));
+        c.put_table_unchanged("t", table);
+        assert_eq!(c.table_names(), ["t"]);
+        assert!(c.dirty_tables().is_empty());
+        assert!(c.remove_table_unchanged("t"));
+        assert!(!c.remove_table_unchanged("t"));
+        assert_eq!(c.table_names(), [] as [&str; 0]);
+        assert!(c.dirty_tables().is_empty());
+    }
+
+    #[test]
+    fn a_table_installed_or_dropped_is_recorded() {
+        let from = with_table();
+        let mut c = Catalog::new();
+        c.install_table("t", from.get_by_key("t").unwrap().clone());
+        assert!(c.dirty_tables().contains("t"));
+        c.clear_dirty_tables();
+        assert!(!c.drop_table_by_key("u"));
+        assert!(c.dirty_tables().is_empty());
+        assert!(c.drop_table_by_key("t"));
+        assert!(c.dirty_tables().contains("t"));
     }
 }

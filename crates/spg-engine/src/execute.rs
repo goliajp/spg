@@ -1798,30 +1798,7 @@ impl Engine {
             Statement::RollbackPrepared(gid) => {
                 self.finish_prepared_transaction("ROLLBACK PREPARED", &gid)
             }
-            Statement::CreateTable(mut s) => {
-                s.temporary |= self.take_temp_schema(&mut s.name, &mut s.name_qualified);
-                let (name, qualified) = (s.name.clone(), s.name_qualified);
-                let result = self.exec_create_table(s)?;
-                if let Some(key) = self
-                    .active_catalog()
-                    .get_written(&name, qualified)
-                    .map(|t| t.schema().name.clone())
-                    .filter(|_| !self.sess().speaks_mysql)
-                {
-                    self.freeze_constraint_names(&key);
-                    self.make_serial_sequences(&key);
-                }
-                if let Some(t) = self.active_catalog().get_written(&name, qualified) {
-                    let key = t.schema().name.clone();
-                    if self.sess().speaks_mysql {
-                        self.name_mysql_checks(&key);
-                        self.refuse_mysql_table(&key, None)?;
-                    }
-                    self.note_index_builds(&key, None);
-                }
-                self.sync_index_oids();
-                Ok(result)
-            }
+            Statement::CreateTable(s) => self.run_create_table(s),
             // v7.39 (round 218) — server-side cursors.
             Statement::DeclareCursor {
                 name,
