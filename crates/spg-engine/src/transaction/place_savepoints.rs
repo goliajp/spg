@@ -50,16 +50,20 @@ impl Engine {
         });
         let aligned = self.world.catalog.clone();
         let epoch = self.world.commit_epoch;
+        let mut settled = None;
         if let Some(s) = self.tx_catalogs.get_mut(&tx) {
             s.place_savepoints.push((String::from(name), fresh));
             if let Some(copy) = copy {
                 s.catalog = copy;
-                s.aligned = aligned;
+                settled = Some(core::mem::replace(&mut s.aligned, aligned));
                 s.rebased_at_epoch = epoch;
                 s.savepoints.clear();
                 s.exclusive_tables.clear();
                 s.table_metadata.clear();
             }
+        }
+        if settled.is_some() {
+            self.forget_vanished_cursor_tables(settled.as_ref());
         }
         if let Some(g) = self.tx_gucs.get_mut(&tx)
             && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)

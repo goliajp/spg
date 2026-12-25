@@ -248,6 +248,7 @@ impl Engine {
     pub(crate) fn put_catalog_back(&mut self, saved: Catalog) {
         self.write_out_draws();
         let discarded = core::mem::replace(self.active_catalog_mut(), saved);
+        self.forget_vanished_cursor_tables(None);
         if discarded.same_sequences(self.active_catalog()) {
             return;
         }

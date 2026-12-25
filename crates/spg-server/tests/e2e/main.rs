@@ -287,6 +287,7 @@ mod e2e_current_of_920;
 mod e2e_current_of_views_920;
 mod e2e_current_query_920;
 mod e2e_cursor_as_its_query_920;
+mod e2e_cursor_bound_920;
 mod e2e_cursor_isolation_round321;
 mod e2e_cursor_lazy_round792;
 mod e2e_cursor_wire_round219;

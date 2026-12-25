@@ -12,26 +12,24 @@ use spg_storage::{OidClass, Row, Table, Value};
 
 use super::OpenCursor;
 use super::declaration::refused;
+use super::opened::Opened;
 use crate::{ColumnSchema, Engine, EngineError};
 
 /// A table of the cursor's query.
 #[derive(Debug, Clone)]
 pub(crate) struct Source {
-    /// its catalog key
-    pub(super) table: String,
+    pub(super) table: Opened,
     /// the query locks its rows
     pub(super) locked: bool,
 }
 
 impl Source {
     /// The one table a lazy cursor scans.
-    pub(super) fn scanned(cat: &spg_storage::Catalog, name: &str) -> Vec<Self> {
-        let key = cat.get(name).map(|t| t.schema().name.clone());
-        let source = |table| Self {
-            table,
+    pub(super) fn scanned(table: &Opened) -> Self {
+        Self {
+            table: table.clone(),
             locked: false,
-        };
-        key.map(source).into_iter().collect()
+        }
     }
 }
 
@@ -84,7 +82,7 @@ fn with_positions(
         let parts = crate::partition::children_of_parent(cat, key);
         cold(key) || parts.iter().any(|k| cold(k))
     };
-    if found.is_empty() || found.iter().any(|e| reads_cold(&e.source.table)) {
+    if found.is_empty() || found.iter().any(|e| reads_cold(&e.source.table.key)) {
         return (s.clone(), Vec::new());
     }
     let mut sources = Vec::new();
@@ -116,7 +114,7 @@ pub(super) fn hidden(oid: u32, id: u64) -> [Value<'static>; 2] {
     ]
 }
 
-fn oid_of(v: &Value<'_>) -> Option<u32> {
+pub(super) fn oid_of(v: &Value<'_>) -> Option<u32> {
     match v {
         Value::BigInt(n) => u32::try_from(*n).ok(),
         Value::Int(n) => u32::try_from(*n).ok(),
@@ -181,8 +179,9 @@ impl Engine {
                     .iter()
                     .any(|k| k == key)
         };
+        let refuses = self.refuses_motion(c.nth);
         let mine: Vec<usize> = (c.sources.iter().enumerate())
-            .filter(|(_, s)| within(&s.table))
+            .filter(|(_, s)| (s.table.stands(cat, &c.numbers) || !refuses) && within(&s.table.key))
             .map(|(i, _)| i)
             .collect();
         let locks = c.sources.iter().any(|s| s.locked);
@@ -215,8 +214,9 @@ impl Engine {
         };
         let nowhere = || Expr::Literal(Literal::Bool(false));
         let at = c.columns.len() + 2 * nth;
+        let held = |v| oid_of(v).and_then(|oid| c.numbers.now(oid));
         let (Some(oid), Some(Value::BigInt(id))) =
-            (row.values.get(at).and_then(oid_of), row.values.get(at + 1))
+            (row.values.get(at).and_then(held), row.values.get(at + 1))
         else {
             return Ok(nowhere());
         };

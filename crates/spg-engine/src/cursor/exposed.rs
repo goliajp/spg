@@ -199,7 +199,7 @@ pub(super) fn expose(
             continue;
         };
         let source = Source {
-            table: table.schema().name.clone(),
+            table: super::opened::Opened::of(cat, table),
             locked,
         };
         found.push(Exposed {

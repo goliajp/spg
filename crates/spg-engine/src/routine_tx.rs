@@ -38,6 +38,8 @@ pub(crate) struct RoutineTx {
     pub(crate) atomic_depth: u32,
     /// the blocks with an EXCEPTION clause running
     pub(crate) protected_depth: u32,
+    /// how many cursors the session had opened before the statement
+    cursors_before: u64,
     /// the COMMITs whose work the last top-level statement kept when it failed
     kept: Option<(u32, Vec<u8>)>,
     /// the limit the next top-level statement runs under
@@ -73,12 +75,14 @@ impl Engine {
         }
         let ends_here = matches!(stmt, Statement::Call { .. } | Statement::DoBlock { .. })
             && self.own_open_tx().is_none();
+        let cursors_before = self.sess().portals.opened;
         let t = &mut self.sess_mut().routine_tx;
         let limit = t.next_limit.take();
         *t = RoutineTx {
             active: ends_here && start.is_some(),
             point: start.filter(|_| ends_here).cloned(),
             limit,
+            cursors_before,
             ..RoutineTx::default()
         };
     }
@@ -128,6 +132,15 @@ impl Engine {
             result
         };
         (result, None)
+    }
+
+    /// Whether what a motion of the session's `nth` cursor fails with is an
+    /// error. The log holds a statement that succeeded and not the FETCHes
+    /// before it, so run again it fails only where a block of its own
+    /// catches that, over a cursor of its own.
+    pub(crate) fn refuses_motion(&self, nth: u64) -> bool {
+        let t = &self.sess().routine_tx;
+        !crate::replay_mode::active() || t.protected_depth > 0 && nth > t.cursors_before
     }
 
     /// How deep in bodies and triggers the session is, for

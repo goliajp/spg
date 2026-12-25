@@ -53,13 +53,18 @@ impl Engine {
         // keep their numbers and this transaction's move after them, so no
         // two relations in its view share an OID
         let made = self.sequences_made_in(tx);
+        let cursors = !self.sess().cursors.is_empty();
         let Some(st) = self.tx_catalogs.get_mut(&tx) else {
             return Ok(());
         };
+        let left = cursors.then(|| st.catalog.clone());
         st.catalog
             .merge_registries_from(&self.world.catalog, &st.aligned);
         st.catalog.merge_nontable_objects_from(&self.world.catalog);
         self.renumber_made_in(tx, made);
+        if let Some(left) = left {
+            self.renumber_cursor_tables(tx, &left);
+        }
         let Some(st) = self.tx_catalogs.get_mut(&tx) else {
             return Ok(());
         };

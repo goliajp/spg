@@ -145,6 +145,18 @@ the current build; this file is a release-organized view.
   and a rule made before as it fires. A MySQL session answers error 1064, as
   MySQL 9.7.2 does. A `WITH` query that changes rows in the statement's own
   list runs as before.
+- A cursor over one table goes on reading the table it was opened on, as in
+  PostgreSQL 18.6, whatever `SET search_path` or `SET ROLE` runs before the
+  next `FETCH` or `MOVE`. SPG 9.1.0 looked the table's name up again at each
+  `FETCH` and could go on in another table of that name, and a cursor over
+  `public.t` read the `t` of a schema earlier on the path.
+- When the table a cursor reads was dropped, renamed or taken back by a
+  rollback, the next `FETCH` that needs rows of it fails with 42P01,
+  `relation "t" does not exist`. SPG 9.1.0 answered no row, or the rows of a
+  new table of that name. This differs from PostgreSQL 18.6, which refuses the
+  `DROP` (55006), reads a renamed table on, and closes a cursor opened after
+  the savepoint that is rolled back to. A cursor opened before the savepoint
+  reads on after `ROLLBACK TO`, as in PostgreSQL.
 - `COPY (query) TO` a file, and a view inside `CREATE SCHEMA`, are refused
   when the query gives one name to two `FROM` items (`table name "t" specified
   more than once`, 42712), as in PostgreSQL 18.6. SPG 9.1.0 wrote the file for

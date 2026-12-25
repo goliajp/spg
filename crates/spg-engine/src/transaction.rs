@@ -1209,6 +1209,7 @@ impl Engine {
                 modified_catalog: false,
             });
         }
+        let cursors = self.cursor_numbers();
         let state = self
             .tx_catalogs
             .get_mut(&tx_id)
@@ -1218,7 +1219,7 @@ impl Engine {
         if mysql {
             state.savepoints.retain(|(n, ..)| n != &name);
         }
-        let image = state.image();
+        let image = state.image(cursors);
         state.savepoints.push((name.clone(), image));
         // v7.38 (read01 P3.19) / 9.2.0 — the settings as they stand here,
         // for `ROLLBACK TO` (see `TxGucs`).

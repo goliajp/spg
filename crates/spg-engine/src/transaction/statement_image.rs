@@ -6,6 +6,7 @@ use spg_sql::ast::Statement;
 use spg_storage::Catalog;
 
 use super::{TxStmtClass, classify_stmt_for_tx};
+use crate::cursor::CursorNumbers;
 use crate::section_safety::SectionFacts;
 use crate::users::UserStore;
 use crate::{Engine, EngineError, TxState};
@@ -19,16 +20,19 @@ pub(crate) struct StatementImage {
     table_metadata: crate::ddl::column_statistics::TableMetadataChanges,
     /// what `catalog` had of others' commits: COMMIT looks for the later ones
     pub(crate) aligned: Catalog,
+    /// the cursors open then
+    cursors: CursorNumbers,
 }
 
 impl TxState {
-    pub(crate) fn image(&self) -> StatementImage {
+    pub(crate) fn image(&self, cursors: CursorNumbers) -> StatementImage {
         StatementImage {
             catalog: self.catalog.clone(),
             users: self.users.clone(),
             exclusive_tables: self.exclusive_tables.clone(),
             table_metadata: self.table_metadata.clone(),
             aligned: self.aligned.clone(),
+            cursors,
         }
     }
 }
@@ -49,7 +53,8 @@ impl Engine {
         if !undone && !facts.is_some_and(|f| self.may_stop_halfway(f)) {
             return None;
         }
-        Some(self.tx_catalogs.get(&self.own_open_tx()?)?.image())
+        let state = self.tx_catalogs.get(&self.own_open_tx()?)?;
+        Some(state.image(self.cursor_numbers()))
     }
 
     /// Put the open transaction back where `image` found it, and force the
@@ -57,12 +62,14 @@ impl Engine {
     pub(crate) fn restore_statement_image(&mut self, image: StatementImage) {
         let before = self.world.commit_epoch.wrapping_sub(1);
         if let Some(state) = self.current_tx.and_then(|tx| self.tx_catalogs.get_mut(&tx)) {
+            let settled = (!state.aligned.same_oids(&image.aligned)).then(|| image.aligned.clone());
             state.catalog = image.catalog;
             state.users = image.users;
             state.exclusive_tables = image.exclusive_tables;
             state.table_metadata = image.table_metadata;
             state.aligned = image.aligned;
             state.rebased_at_epoch = before;
+            self.put_cursor_numbers_back(&image.cursors, settled.as_ref());
         }
     }
 

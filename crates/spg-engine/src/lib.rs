@@ -999,8 +999,8 @@ pub(crate) struct SessionBag {
     /// How many triggers the running statement is nested in: `pg_trigger_depth()`.
     pub(crate) trigger_depth: core::sync::atomic::AtomicU32,
     pub(crate) routine_tx: crate::routine_tx::RoutineTx,
-    /// how many cursors the session has named itself
-    pub(crate) unnamed_portals: u64,
+    /// how many cursors the session has opened, and named itself
+    pub(crate) portals: cursor::Portals,
     /// the rows updates moved while a cursor was open: the table's key, the old row, the new
     pub(crate) moved_rows: Vec<(
         String,
@@ -1129,7 +1129,7 @@ impl Default for SessionBag {
             reader: zero_refusal::Reader::default(),
             trigger_depth: core::sync::atomic::AtomicU32::new(0),
             routine_tx: Default::default(),
-            unnamed_portals: 0,
+            portals: Default::default(),
             moved_rows: Vec::new(),
             plan_cache: plan_cache::PlanCache::new(),
             plan_notices: BTreeMap::new(),

@@ -21,12 +21,16 @@ mod current_of;
 pub(crate) mod declaration;
 pub(crate) mod exposed;
 mod lazy;
+mod opened;
 pub(crate) mod placing;
 pub(crate) use declaration::unnamed_portal;
+pub(crate) use opened::{CursorNumbers, Portals};
 
 use spg_sql::ast::{CursorDirection, SelectStatement};
 use spg_sql::cursor_option::CursorOption;
 use spg_storage::Row;
+
+use opened::Numbers;
 
 use crate::replay_mode::{Reading, reading};
 use crate::{ColumnSchema, EngineError};
@@ -45,7 +49,7 @@ use crate::{ColumnSchema, EngineError};
 #[derive(Debug, Clone)]
 pub(crate) struct LazyScan {
     pub stmt: SelectStatement,
-    pub table: String,
+    pub table: opened::Opened,
     pub alias: String,
     /// The snapshot DECLARE ran under, reused by every batch.
     ///
@@ -97,6 +101,9 @@ pub(crate) struct OpenCursor {
     pub pending: Option<(alloc::boxed::Box<spg_sql::ast::Statement>, Reading)>,
     /// The tables its rows stand for rows of; see `current_of`.
     pub sources: Vec<current_of::Source>,
+    pub numbers: opened::Numbers,
+    /// which one of the session's it is, counted as they open
+    pub nth: u64,
     /// What `pg_cursors` reports besides.
     pub source: String,
     pub binary: bool,
@@ -293,8 +300,8 @@ impl crate::Engine {
         }
         // a routine's cursor of no name of its own takes a number's
         let number = if name.is_empty() {
-            self.sess_mut().unnamed_portals += 1;
-            self.sess().unnamed_portals
+            self.sess_mut().portals.unnamed += 1;
+            self.sess().portals.unnamed
         } else {
             0
         };
@@ -322,11 +329,7 @@ impl crate::Engine {
         let (columns, rows, lazy, sources) =
             if let Some((sel, table, alias)) = self.lazy_scan_shape(&query, hold) {
                 self.check_lazy(sel)?;
-                let Some(t) = self.active_catalog().get(&table) else {
-                    return Err(EngineError::Unsupported(alloc::format!(
-                        "relation \"{table}\" does not exist"
-                    )));
-                };
+                let t = table.read(self.active_catalog(), &Numbers::of(table.oid))?;
                 let scols = t.schema().columns.clone();
                 let columns = self.lazy_columns(sel, &scols, &alias)?;
                 let snapshot = match self.own_open_tx() {
@@ -342,14 +345,17 @@ impl crate::Engine {
                     slot_hint: 0,
                     done: false,
                 };
-                let source = current_of::Source::scanned(self.active_catalog(), &lz.table);
-                (columns, Vec::new(), Some(lz), source)
+                let source = current_of::Source::scanned(&lz.table);
+                (columns, Vec::new(), Some(lz), alloc::vec![source])
             } else if pending.is_some() {
                 (Vec::new(), Vec::new(), None, Vec::new())
             } else {
                 let (columns, rows, sources) = self.positioned_rows(query)?;
                 (columns, rows, None, sources)
             };
+        let numbers = Numbers::held(&sources, &rows, columns.len());
+        self.sess_mut().portals.opened += 1;
+        let nth = self.sess().portals.opened;
         self.sess_mut().cursors.insert(
             name,
             OpenCursor {
@@ -362,6 +368,8 @@ impl crate::Engine {
                 lazy,
                 pending,
                 sources,
+                numbers,
+                nth,
                 source,
                 binary: options.contains(&CursorOption::Binary),
                 created,
@@ -428,20 +436,7 @@ impl crate::Engine {
             let _read = crate::replay_mode::running_as(read);
             (cur.columns, cur.rows) = self.cursor_rows(*stmt)?;
         }
-        let outcome = match cur.lazy.as_mut() {
-            None => Ok(()),
-            Some(lz) if lz.done => Ok(()),
-            Some(lz) => match Self::lazy_need(direction, cur.pos) {
-                Some(0) => Ok(()),
-                need => {
-                    let want = need.map(|n| n.saturating_sub(cur.rows.len()));
-                    match want {
-                        Some(0) => Ok(()),
-                        _ => self.cursor_fill(lz, want, &mut cur.rows),
-                    }
-                }
-            },
-        };
+        let outcome = self.fill_for(&mut cur, direction);
         if cur.lazy.as_ref().is_some_and(|lz| lz.done) {
             cur.lazy = None;
         }

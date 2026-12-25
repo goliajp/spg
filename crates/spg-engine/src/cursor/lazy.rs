@@ -4,9 +4,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{CursorDirection, Expr, SelectItem, SelectStatement, Statement};
-use spg_storage::{OidClass, Row};
+use spg_storage::Row;
 
-use super::LazyScan;
+use super::opened::{Numbers, Opened};
+use super::{LazyScan, OpenCursor};
 use crate::{ColumnSchema, EngineError};
 
 /// Whether the query's list and WHERE are made of the row's own columns
@@ -84,7 +85,7 @@ impl crate::Engine {
         &self,
         query: &'a spg_sql::ast::Statement,
         hold: bool,
-    ) -> Option<(&'a SelectStatement, String, String)> {
+    ) -> Option<(&'a SelectStatement, Opened, String)> {
         // WITH HOLD outlives its transaction, and PG materializes those
         // at COMMIT precisely so a held cursor cannot see later changes.
         // Producing rows on demand after that point would show them.
@@ -126,17 +127,40 @@ impl crate::Engine {
         {
             return None;
         }
-        let table = self.active_catalog().get(&p.name)?;
+        let cat = self.active_catalog();
+        let table = cat.get_written(&p.name, p.qualified)?;
         let schema = table.schema();
         if table.has_cold_rows_fast()
             || schema.row_security
-            || crate::partition::has_children(self.active_catalog(), &schema.name)
+            || crate::partition::has_children(cat, &schema.name)
             || !reads_its_row_alone(s, &schema.columns)
         {
             return None;
         }
         let alias = p.alias.as_deref().unwrap_or(p.name.as_str());
-        Some((s, p.name.clone(), String::from(alias)))
+        Some((s, Opened::of(cat, table), String::from(alias)))
+    }
+
+    /// Top `cur` up so that `direction` is answerable.
+    pub(super) fn fill_for(
+        &self,
+        cur: &mut OpenCursor,
+        direction: CursorDirection,
+    ) -> Result<(), EngineError> {
+        let Some(lz) = cur.lazy.as_mut() else {
+            return Ok(());
+        };
+        let want = match Self::lazy_need(direction, cur.pos) {
+            Some(n) if n <= cur.rows.len() => return Ok(()),
+            need => need.map(|n| n - cur.rows.len()),
+        };
+        match self.cursor_fill(lz, &cur.numbers, want, &mut cur.rows) {
+            Err(_) if !self.refuses_motion(cur.nth) => {
+                lz.done = true;
+                Ok(())
+            }
+            filled => filled,
+        }
     }
 
     /// Produce up to `want` more rows for a lazy cursor, appending them
@@ -147,21 +171,17 @@ impl crate::Engine {
     /// An error here surfaces from the FETCH that hit it, which is where
     /// PG raises it too — a cursor over `100/(100 - id)` hands back the
     /// first 99 rows and fails on the batch that reaches row 100.
-    pub(super) fn cursor_fill(
+    fn cursor_fill(
         &self,
         lz: &mut LazyScan,
+        numbers: &Numbers,
         want: Option<usize>,
         rows: &mut Vec<Row<'static>>,
     ) -> Result<(), EngineError> {
         if lz.done {
             return Ok(());
         }
-        let Some(table) = self.active_catalog().get(&lz.table) else {
-            // The table went away under an open cursor. Nothing more to
-            // produce; what was already fetched stays fetched.
-            lz.done = true;
-            return Ok(());
-        };
+        let table = lz.table.read(self.active_catalog(), numbers)?;
         let cols = table.schema().columns.clone();
         let ctx = self.ev_ctx(&cols, Some(lz.alias.as_str()));
         let projection = crate::select::build_projection(
@@ -181,9 +201,7 @@ impl crate::Engine {
         let mut budget = crate::bytebudget::ByteBudget::new(self.max_query_bytes);
         let mut produced = 0usize;
         let mut hit_end = true;
-        let key = &table.schema().name;
-        let oid = self.active_catalog().oid_of(OidClass::Table, key);
-        let oid = oid.unwrap_or(0);
+        let oid = lz.table.oid.unwrap_or(0);
         let start = match lz.last_rowid {
             None => 0,
             Some(last) => table.resume_slot_after(last, lz.slot_hint),
@@ -229,7 +247,7 @@ impl crate::Engine {
     /// How many rows of the result `d` needs to be answerable. `None`
     /// means the whole thing; `Some(0)` means the motion stays inside
     /// what has already been produced.
-    pub(super) fn lazy_need(d: CursorDirection, pos: usize) -> Option<usize> {
+    fn lazy_need(d: CursorDirection, pos: usize) -> Option<usize> {
         match d {
             CursorDirection::Next => Some(pos + 1),
             CursorDirection::Count(k) if k >= 0 => Some(pos.saturating_add(k as usize)),
