@@ -266,10 +266,10 @@ pub struct EvalContext<'a> {
     /// anything that is not boolean. Set from the engine by [`EvalContext::with_engine`]; a context
     /// built without one keeps PG's stricter reading.
     pub mysql_dialect: bool,
-    /// Session GUCs from `SET` / `set_config`, keyed by lowercased name, where
-    /// `current_setting('app.foo')` reads custom settings; `None` with no
-    /// session, unknown names then falling through to PG's defaults.
+    /// Settings from `SET` / `set_config` by lowercased name; `None` with no session.
     pub session_gucs: Option<&'a alloc::collections::BTreeMap<String, String>>,
+    /// Which of the engine's own among them an expression may read.
+    pub(crate) own_settings: crate::session::internal::OwnSettings,
     /// v7.39 (read01 round 58) — the engine's role store, so `has_table_privilege('bob', …)` can
     /// expand bob's role MEMBERSHIPS (a grant to a group role answers `true` for its inheriting
     /// members). `None` in a context with no engine behind it — the role then stands alone.
@@ -419,6 +419,7 @@ impl<'a> EvalContext<'a> {
             ascii_case: false,
             mysql_dialect: false,
             session_gucs: None,
+            own_settings: crate::session::internal::OwnSettings::Refused,
             users: None,
             fn_depth: 0,
             engine: None,
@@ -593,12 +594,11 @@ impl<'a> EvalContext<'a> {
     pub fn with_engine_session(mut self, engine: &'a crate::Engine) -> Self {
         let mysql = engine.sess().speaks_mysql;
         self.mysql_dialect = mysql;
-        // v7.39 (round 368, M20 P3) — the dialect also decides how a binary
-        // string renders in a string context (latin-1 bytes vs PG `\x…`).
+        // how a binary string renders as text: latin-1 bytes or PG's `\x…`
         self.render_style.mysql = mysql;
         self.engine = Some(engine);
-        // the session's parameters, its role among them
         self.session_gucs = Some(&engine.sess().session_params);
+        self.own_settings = engine.own_settings();
         // the host's zone database, for a zone written in the expression
         self.tz_offset_fn = engine.tz_offset_fn;
         self.tz_localize_fn = engine.tz_localize_fn;
@@ -612,11 +612,11 @@ impl<'a> EvalContext<'a> {
         self
     }
 
-    /// Attach a whole session at once: every write path needs the same
-    /// four, and taken one at a time three of them ended up with none.
+    /// Attach a whole session at once, as every write path needs it.
     #[must_use]
     pub(crate) fn with_session<'b: 'a>(mut self, s: &'b DmlSession) -> Self {
         self.session_gucs = Some(&s.gucs);
+        self.own_settings = s.own_settings;
         self.users = Some(&s.users);
         self.render_style = s.render_style;
         self.mysql_dialect = s.mysql;

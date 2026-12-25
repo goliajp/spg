@@ -1346,7 +1346,7 @@ fn run_pg_session(
             e.set_session_user(&user);
         }
         if !startup_db.is_empty() {
-            let _ = e.execute(&format!("SET spg.database = '{startup_db}'"));
+            e.set_session_database(&startup_db);
         }
         // PostgreSQL's order, lowest first: the server's `-c` settings, the
         // ALTER DATABASE / ROLE SET defaults, then the startup packet's

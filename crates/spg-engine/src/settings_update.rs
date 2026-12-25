@@ -69,6 +69,7 @@ impl Engine {
         is_local: bool,
     ) -> Result<Value<'static>, EngineError> {
         let key = name.to_ascii_lowercase();
+        self.require_not_internal(&key)?;
         if !is_local
             || self.in_mysql_dialect()
             || matches!(key.as_str(), "sql_mode" | "foreign_key_checks")

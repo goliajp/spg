@@ -64,6 +64,8 @@ pub(crate) fn eval_default(
 /// and a grep for `dml_session` finds every path that has it.
 pub(crate) struct DmlSession {
     pub gucs: alloc::collections::BTreeMap<String, String>,
+    /// Which of the engine's own settings in `gucs` a statement may read.
+    pub own_settings: crate::session::internal::OwnSettings,
     pub users: alloc::sync::Arc<crate::users::UserStore>,
     pub render_style: RenderStyle,
     pub tz_offset_fn: Option<crate::TzOffsetFn>,
@@ -87,6 +89,7 @@ impl Engine {
     pub(crate) fn dml_session(&self) -> DmlSession {
         DmlSession {
             gucs: self.sess().session_params.clone(),
+            own_settings: self.own_settings(),
             users: self.world.users.clone(),
             render_style: self.sess().render_style,
             tz_offset_fn: self.tz_offset_fn,

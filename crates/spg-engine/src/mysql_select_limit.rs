@@ -152,6 +152,7 @@ impl Engine {
             // to evaluate: it is the value as written
             let value = (self.set_value_of(&expr, false))
                 .unwrap_or_else(|_| SetValue::Ident(alloc::format!("{expr}")));
+            self.require_not_internal(&name)?;
             // a name SPG does not set is skipped, as it always was here: the
             // mariadb-dump preamble writes `@OLD_NOTE_VERBOSITY=@@NOTE_VERBOSITY,
             // NOTE_VERBOSITY=0`, and a restore must get past it

@@ -182,9 +182,8 @@ impl Engine {
             };
             named.push((k, value));
         }
-        // Session-set parameters surface here too — except PostgreSQL's, which MySQL would refuse
-        // to SET when a tool replays this listing: a dotted name (PostgreSQL's custom-GUC spelling)
-        // and a name only PostgreSQL's inventory knows. Both still answer on `SHOW`.
+        // Session-set parameters surface here too — except the engine's own and PostgreSQL's, which
+        // MySQL would refuse to SET: a dotted name and one only PostgreSQL's inventory knows.
         for (k, v) in &self.sess().session_params {
             // Both PostgreSQL tables, because they are not the same list: `canonical_gucs` is what
             // `SHOW` and `pg_settings` render, and `PG_GUC_CONTEXTS` is the fuller catalogue —
@@ -192,6 +191,7 @@ impl Engine {
             // through.
             let postgres_only = !crate::mysql_vars::shared_with_postgresql(k)
                 && (k.contains('.')
+                    || crate::session::internal::is_internal(k)
                     || crate::guc_catalog::guc_context(k).is_some()
                     || crate::system_catalog::canonical_gucs()
                         .iter()

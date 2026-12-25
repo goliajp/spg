@@ -892,7 +892,7 @@ impl Engine {
                 } else if let Some((v, _)) = crate::host::server_setting(&name.to_ascii_lowercase())
                 {
                     v
-                } else if let Some(v) = self.session_param(&name) {
+                } else if let Some(v) = self.shown_param(&name) {
                     alloc::string::String::from(v)
                 } else if let Some(boot) = crate::guc_catalog::guc_boot_value(&name) {
                     // v7.39 (round 534) — a parameter PG18 knows but SPG does not model reports its

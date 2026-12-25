@@ -34,10 +34,14 @@ pub(crate) fn parallel_code(p: FunctionParallel) -> u8 {
 
 /// `pg_proc.proconfig`: NULL for a routine with no settings.
 pub(crate) fn proconfig(def: &FunctionDef) -> Value<'static> {
-    if def.config.is_empty() {
+    let set: Vec<_> = crate::session::internal::shown(&def.config)
+        .cloned()
+        .map(Some)
+        .collect();
+    if set.is_empty() {
         return Value::Null;
     }
-    Value::TextArray(def.config.iter().cloned().map(Some).collect())
+    Value::TextArray(set)
 }
 
 /// `pg_get_functiondef`'s `SET` lines, one per setting: a list parameter's
@@ -45,7 +49,7 @@ pub(crate) fn proconfig(def: &FunctionDef) -> Value<'static> {
 pub(crate) fn set_lines(def: &FunctionDef) -> String {
     let literal = |v: &str| alloc::format!("'{}'", v.replace('\'', "''"));
     let mut out = String::new();
-    for entry in &def.config {
+    for entry in crate::session::internal::shown(&def.config) {
         let (name, value) = entry.split_once('=').unwrap_or((entry, ""));
         let list = spg_sql::parser::LIST_PARAMETERS
             .iter()

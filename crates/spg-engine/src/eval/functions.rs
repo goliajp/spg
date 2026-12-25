@@ -13279,10 +13279,7 @@ fn apply_builtin_arms(
                 .or_else(|| raw.strip_prefix("global."))
                 .unwrap_or(&raw)
                 .to_string();
-            if !global
-                && let Some(gucs) = ctx.session_gucs
-                && let Some(v) = gucs.get(lname.as_str())
-            {
+            if !global && let Some(v) = crate::session::internal::shown_to(ctx, &lname) {
                 // v7.40.11 — `SET character_set_results = NULL` records
                 // the empty string (see `session.rs::set_session_param`
                 // for why that marker is unambiguous), and MySQL answers
@@ -13417,9 +13414,7 @@ fn apply_builtin_arms(
             if let (Some(e), "is_superuser") = (ctx.engine, lname.as_str()) {
                 return Ok(Value::text(if e.is_superuser() { "on" } else { "off" }));
             }
-            if let Some(gucs) = ctx.session_gucs
-                && let Some(v) = gucs.get(lname.as_str())
-            {
+            if let Some(v) = crate::session::internal::shown_to(ctx, &lname) {
                 return Ok(Value::text(v.clone()));
             }
             // `@@warning_count` is live, so it returns before the table
@@ -17096,6 +17091,7 @@ pub(crate) fn call_user_function_body<'v>(
         }
         _ => ctx.session_gucs,
     };
+    child.own_settings = ctx.own_settings;
     child.users = ctx.users;
     child.render_style = ctx.render_style;
     child.tz_offset_fn = ctx.tz_offset_fn;

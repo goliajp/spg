@@ -55,17 +55,17 @@ pub(crate) const BOOTSTRAP_ROLE: &str = "postgres";
 /// nosuch_guc` refused it in SPG's own words, `current_setting('nosuch_guc')` returned an empty
 /// string and `set_config('nosuch_guc', 'x', false)` returned `x`. Only the first was PG's answer.
 ///
-/// Three families are accepted past PG's list because refusing them
+/// Two families are accepted past PG's list because refusing them
 /// would break callers that are not wrong:
 ///
 /// * anything containing a dot — PG treats `myapp.thing` as a
 ///   customised option and accepts it, and extensions rely on that;
 /// * the MySQL-dialect names SPG honours (`sql_mode`, `foreign_key_checks`, …), which PG has no
-///   concept of and which `mysqldump` preambles emit;
-/// * SPG's own internal keys.
+///   concept of and which `mysqldump` preambles emit.
+///
+/// The engine's own keys are neither: `internal` answers for them.
 pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
     key.contains('.')
-        || key.starts_with("__spg")
         // every MySQL timeout SPG answers for
         || (key.ends_with("_timeout") && crate::mysql_vars::constant(key).is_some())
         || matches!(
@@ -94,7 +94,7 @@ pub(crate) fn guc_name_accepted_beyond_pg(key: &str) -> bool {
         )
 }
 
-/// Is this a name PG18 knows, or one of the three families above?
+/// Is this a name PG18 knows, or one of the two families above?
 ///
 /// The read path (`current_setting`, `SHOW`) asks this; the write path
 /// asks [`Engine::reject_unsettable_guc`], which adds PG's per-context
@@ -104,6 +104,7 @@ pub(crate) fn guc_name_known(key: &str) -> bool {
 }
 
 mod clear;
+pub(crate) mod internal;
 impl Engine {
     /// v7.39 (read01 round 51) — the login identity: the startup packet's
     /// `user`, else the Admin default. Drives `session_user`.
@@ -208,19 +209,14 @@ impl Engine {
     /// a typo'd parameter name was taken silently and the setting the
     /// caller believed they had made was never made.
     ///
-    /// Three kinds of name are accepted beyond PG18's own list, because
-    /// rejecting them would break callers that are not wrong:
-    ///
-    /// * anything containing a dot — PG treats `myapp.thing` as a
-    ///   customised option and accepts it, and extensions rely on that;
-    /// * the MySQL-dialect names SPG honours (`sql_mode`,
-    ///   `foreign_key_checks`, …), which PG has no concept of and which
-    ///   `mysqldump` preambles emit;
-    /// * SPG's own internal keys.
+    /// What is accepted beyond PG18's own list: [`guc_name_accepted_beyond_pg`].
     ///
     /// Returns the PG error text, or `None` when the SET may proceed.
     pub(crate) fn reject_unsettable_guc(&self, name: &str) -> Option<alloc::string::String> {
         let key = name.to_ascii_lowercase();
+        if crate::session::internal::is_internal(&key) {
+            return self.internal_setting_refusal(&key);
+        }
         if guc_name_accepted_beyond_pg(&key) {
             return None;
         }
@@ -474,7 +470,7 @@ impl Engine {
         let is_search_path = key == "search_path";
         // 9.0.0 (C8) — and the database this session is on, which the
         // server sets with the same write at connection time.
-        let is_database = key == "spg.database";
+        let is_database = key == crate::session::internal::DATABASE_KEY;
         self.sess_settings_mut()
             .session_params
             .insert(key, normalised);
@@ -578,7 +574,7 @@ impl Engine {
         role: &str,
     ) {
         for (k, v) in boot {
-            let _ = self.execute(&alloc::format!("SET {k} = '{v}'"));
+            self.apply_default(k.clone(), v.clone());
         }
         self.apply_db_role_settings(database, role);
     }
@@ -609,7 +605,7 @@ impl Engine {
             }
         }
         for (k, v) in apply {
-            let _ = self.execute(&alloc::format!("SET {k} = '{v}'"));
+            self.apply_default(k, v);
         }
     }
 
@@ -689,7 +685,7 @@ impl Engine {
             SESSION_AUTHENTICATED_KEY,
             CURRENT_ROLE_KEY,
             crate::session_auth::LOGIN_USER_KEY,
-            "spg.database",
+            crate::session::internal::DATABASE_KEY,
         ]
         .iter()
         .filter_map(|k| {

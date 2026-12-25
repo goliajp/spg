@@ -6,6 +6,7 @@
 //! DATABASE.
 
 use crate::common;
+use crate::e2e_database_names_920::login;
 use crate::e2e_pg_extended::{
     PgMessage, local_spawn, open, read_until_ready, send_bind_text, send_execute, send_parse,
     send_query, send_sync, unique_tmpdir,
@@ -32,10 +33,10 @@ fn a_user_table_in_information_schema_is_read_over_the_extended_protocol() {
     let dir = unique_tmpdir();
     let (raw, addrs) = local_spawn(&dir.join("spg.db"));
     let _guard = common::ChildGuard(raw);
-    let mut s = open(addrs.pgwire.as_ref().unwrap());
-    simple(&mut s, "CREATE DATABASE x1");
+    let addr = addrs.pgwire.as_ref().unwrap();
+    simple(&mut open(addr), "CREATE DATABASE x1");
     for database in ["postgres", "x1"] {
-        simple(&mut s, &format!("SET spg.database = '{database}'"));
+        let mut s = login(addr, Some(database)).unwrap();
         simple(&mut s, "CREATE TABLE information_schema.ct (a int)");
         simple(&mut s, "INSERT INTO information_schema.ct VALUES (1), (2)");
         let msgs = bound(

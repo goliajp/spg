@@ -2743,7 +2743,7 @@ impl Engine {
     /// `current_database()` on PostgreSQL's.
     pub fn set_session_database(&mut self, name: &str) {
         self.set_session_param(
-            alloc::string::String::from("spg.database"),
+            alloc::string::String::from(crate::session::internal::DATABASE_KEY),
             spg_sql::ast::SetValue::String(alloc::string::String::from(name)),
         );
     }

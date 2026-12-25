@@ -11,11 +11,9 @@ use spg_sql::ast::{SetValue, Statement};
 use spg_sql::mysql_trigger::Definer;
 use spg_storage::{FunctionDef, MysqlTrigger, Value, priv_bits};
 
-use crate::mysql_denial::DEFINER_KEY;
+use crate::mysql_denial::{DEFINER_DIAGNOSTIC, DEFINER_KEY};
 use crate::trigger_reads::TriggerReader;
 use crate::{Engine, EngineError};
-
-const DEFINER_DIAGNOSTIC: &str = "spg.trigger_definer_diagnostic";
 
 /// The settings a trigger keeps, as a routine's `SET` clauses.
 pub(super) fn settings(m: &MysqlTrigger, definer: Option<&Definer>) -> Vec<String> {

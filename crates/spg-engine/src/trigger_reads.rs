@@ -247,6 +247,7 @@ impl Engine {
             clock: self.clock,
             ..Engine::default()
         };
+        engine.serve_as(self);
         let mine = self.sess();
         let theirs = &mut engine.session0;
         theirs.session_params = mine.session_params.clone();

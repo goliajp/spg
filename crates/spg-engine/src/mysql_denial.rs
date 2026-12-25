@@ -21,6 +21,9 @@ pub(crate) mod held;
 /// Set in the session a trigger's body runs in, where its definer is another account.
 pub(crate) const DEFINER_KEY: &str = "spg.trigger_definer";
 
+/// A trigger's definer as its refusals name it, among its function's settings.
+pub(crate) const DEFINER_DIAGNOSTIC: &str = "spg.trigger_definer_diagnostic";
+
 impl Engine {
     /// The refusal of `wanted` on the table or view `table`: PostgreSQL's
     /// sentence for its kind, or MySQL's on a MySQL session.

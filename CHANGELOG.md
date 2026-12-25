@@ -387,6 +387,22 @@ the current build; this file is a release-organized view.
   it answered error 1061. SPG 9.1.0 skipped only an index stored under
   exactly that name and built a second one otherwise. A statement without
   `IF NOT EXISTS` answers as before.
+- A session can no longer read or write the settings the engine keeps for
+  itself: the names that begin with `__spg` and have no dot, and
+  `spg.database`, `spg.trigger_definer` and `spg.trigger_definer_diagnostic`.
+  As in PostgreSQL 18.6 for a name it does not know, `SET`, `RESET`, `SHOW`,
+  `current_setting`, `ALTER ROLE`, `ALTER DATABASE` and
+  `ALTER SYSTEM ... SET`, a routine's `SET` clause, a startup parameter,
+  `options` and the server's `-c` answer 42704, and so does `set_config` over
+  the PostgreSQL protocol; a MySQL session gets error 1193, as in MySQL
+  9.7.2, also for `SET @@global.`. Such a name that a catalog already holds
+  in a role's, a database's or a routine's settings is not applied and not
+  listed. SPG 9.1.0 has this fault. `SET spg.database` is refused to every
+  client of a server; a program that embeds the engine and logs nobody in
+  can still use it.
+- What `ALTER ROLE ... SET`, `ALTER DATABASE ... SET` or `-c` gives a session
+  is now set exactly as it was stored. A `search_path` of several schemas
+  stored there is no longer taken for the name of one.
 
 ## [9.1.0] — 2026-09-24
 

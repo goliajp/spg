@@ -28,6 +28,9 @@ use crate::{MaintenanceStats, RoutedNotification};
 
 #[derive(Debug, Default)]
 pub(crate) struct Shared {
+    /// Whether every session is a network client's
+    /// ([`crate::Engine::set_serves_clients`]).
+    pub(crate) serves_clients: core::sync::atomic::AtomicBool,
     /// v7.37.15 (Phase C.4) — row-level lock table keyed on stable
     /// `(RelId, RowId)`. The in-place write path acquires a tuple lock
     /// before stamping xmax; `exec_commit` / `exec_rollback` release the

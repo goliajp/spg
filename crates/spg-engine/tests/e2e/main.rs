@@ -569,6 +569,8 @@ mod e2e_instead_of_update_delete_round137b;
 mod e2e_int2_arithmetic_type;
 mod e2e_int_arith_round614;
 mod e2e_int_to_bit;
+mod e2e_internal_settings_920;
+mod e2e_internal_settings_reads_920;
 mod e2e_intersect_except;
 mod e2e_interval_array_round40;
 mod e2e_interval_component_arith;

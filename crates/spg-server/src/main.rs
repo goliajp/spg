@@ -2273,20 +2273,9 @@ fn run(
         &cold_segment_paths,
     )?;
 
-    // the `-c` settings are validated by applying them as `SET` does, so an
-    // unknown name stops the boot and says which; built as an AST, as the
-    // startup packet's are, since a reparsed value can carry a quote or `;`
-    for (k, v) in &boot_gucs {
-        let stmt = spg_sql::ast::Statement::SetParameter {
-            name: k.clone(),
-            value: spg_sql::ast::SetValue::String(v.clone()),
-            local: false,
-        };
-        if let Err(e) = engine.execute_prepared(stmt, &[]) {
-            eprintln!("spg-server: fatal: -c {k}={v}: {e}");
-            std::process::exit(1);
-        }
-    }
+    // before any handle is made of it: recovery is over, clients come next
+    engine.set_serves_clients();
+    server_settings::apply_at_boot(&mut engine, &boot_gucs);
 
     if replayed_older && let (Some(db), Some(w)) = (db_path.as_deref(), wal_path.as_deref()) {
         recovery_snapshot::checkpoint_after_older_release(&engine, db, w, &cold_segment_paths)?;

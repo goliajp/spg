@@ -7806,8 +7806,7 @@ fn rolconfig(cat: &Catalog, role: &str) -> Value<'static> {
     let Some(params) = cat.db_role_settings().get(&key) else {
         return Value::Null;
     };
-    let shown = |(k, v): &(String, String)| Some(alloc::format!("{}={v}", canonical_guc_name(k)));
-    Value::TextArray(params.iter().map(shown).collect())
+    crate::session::internal::shown_defaults(params).map_or(Value::Null, Value::TextArray)
 }
 
 /// One pg_roles row.
@@ -8077,16 +8076,12 @@ pub(crate) fn synth_pg_db_role_setting(engine: &Engine) -> (Vec<ColumnSchema>, V
         .active_catalog()
         .db_role_settings()
         .iter()
-        .map(|((db, role), params)| {
-            let config: Vec<Option<alloc::string::String>> = params
-                .iter()
-                .map(|(k, v)| Some(alloc::format!("{}={v}", canonical_guc_name(k))))
-                .collect();
-            Row::new(alloc::vec![
+        .filter_map(|((db, role), params)| {
+            Some(Row::new(alloc::vec![
                 Value::BigInt(db_oid(db)),
                 Value::BigInt(if role.is_empty() { 0 } else { role_oid(role) }),
-                Value::TextArray(config),
-            ])
+                Value::TextArray(crate::session::internal::shown_defaults(params)?),
+            ]))
         })
         .collect();
     (schema, rows)
@@ -9350,8 +9345,8 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
         if k.contains('.') {
             continue;
         }
-        // nor the reserved `__spg_` keys, kept out of the visible namespace
-        if k.starts_with("__spg_") {
+        // nor the engine's own
+        if crate::session::internal::is_internal(k) {
             continue;
         }
         let vartype = infer_guc_vartype(v);

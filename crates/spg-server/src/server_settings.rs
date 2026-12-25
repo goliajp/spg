@@ -53,3 +53,20 @@ fn server_zone() -> &'static str {
         format!("{}0", letters.to_ascii_uppercase())
     })
 }
+
+/// The `-c` settings, validated by applying them as `SET` does: an unknown
+/// name stops the boot and says which. Built as an AST, as the startup
+/// packet's are, since a reparsed value can carry a quote or `;`.
+pub(crate) fn apply_at_boot(engine: &mut spg_engine::Engine, settings: &[(String, String)]) {
+    for (k, v) in settings {
+        let stmt = spg_sql::ast::Statement::SetParameter {
+            name: k.clone(),
+            value: spg_sql::ast::SetValue::String(v.clone()),
+            local: false,
+        };
+        if let Err(e) = engine.execute_prepared(stmt, &[]) {
+            eprintln!("spg-server: fatal: -c {k}={v}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
