@@ -41,9 +41,15 @@
 # one can take it. scripts/lib/testbed.sh lists the configuration this
 # needs; without it nothing starts and the commit is refused.
 #
-# The tier never runs on the machine that commits: tests do not run on
-# the development box. When no runner can take the commit, the hook asks
-# again until SPG_PRECOMMIT_MAX_WAIT runs out and then refuses the commit.
+# The layout is checked first, here, on that same export: `cargo fmt`
+# builds nothing, and a layout that is off refuses the commit before a
+# runner is picked. The tier keeps its own fmt step, which also measures
+# how fast the runner is.
+#
+# The tier itself never runs on the machine that commits: tests do not
+# run on the development box. When no runner can take the commit, the
+# hook asks again until SPG_PRECOMMIT_MAX_WAIT runs out and then refuses
+# the commit.
 #
 # Env:
 #   SPG_TESTBED=<device>    try this runner first; a pick follows when it is busy
@@ -68,6 +74,10 @@ changed=$(git diff --cached --name-only HEAD)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 git checkout-index -a --prefix="$stage/"
+(cd "$stage" && cargo fmt --all -- --check </dev/null) || {
+    echo "precommit: cargo fmt --check failed on the staged files; the commit is refused before a runner is picked" >&2
+    exit 1
+}
 # Ignored, and read by one check; the tier skips that check without it.
 if [ -d tmp/docs ]; then
     mkdir -p "$stage/tmp" && cp -R tmp/docs "$stage/tmp/"
