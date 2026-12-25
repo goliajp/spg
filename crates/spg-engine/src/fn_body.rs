@@ -165,7 +165,13 @@ impl Engine {
         let stmts = spg_sql::parser::parse_stored_statements_reading(body, &types)
             .map_err(EngineError::Parse)?;
         for st in &stmts {
-            self.refuse_duplicate_names_in_body(st)?;
+            let refused = self.refuse_duplicate_names_in_body(st);
+            // a SQL-standard body stands in the statement's own text
+            if s.body_form.is_standard() {
+                refused?;
+            } else {
+                refused.map_err(|e| crate::implicit_alias::nested_write_in_text(e, body))?;
+            }
         }
         self.refuse_missing_reg_literals(&stmts, body)?;
         // OUT parameters are the row its last statement answers

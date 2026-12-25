@@ -53,7 +53,7 @@ impl Walk<'_> {
     /// Two items of one name conflict unless both are unaliased relations
     /// and different ones.
     pub(super) fn conflict(&mut self, a: &Item, b: &Item) -> bool {
-        if a.name != b.name {
+        if self.skips_names || a.name != b.name {
             return false;
         }
         match (&a.relation, &b.relation) {

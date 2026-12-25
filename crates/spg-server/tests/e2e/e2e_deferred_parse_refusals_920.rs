@@ -8,7 +8,10 @@ use crate::e2e_error_position_900::{PgMessage, field, open, read_until_ready, ru
 
 /// Parse, Bind, Execute and Sync of `sql` with no parameters: the phase that
 /// failed (`parse`, `bind`, `exec`) with the error's SQLSTATE and position.
-fn extended(s: &mut std::net::TcpStream, sql: &str) -> (&'static str, String, Option<String>) {
+pub(crate) fn extended(
+    s: &mut std::net::TcpStream,
+    sql: &str,
+) -> (&'static str, String, Option<String>) {
     let mut parse = vec![0];
     parse.extend_from_slice(sql.as_bytes());
     parse.extend_from_slice(&[0, 0, 0]);

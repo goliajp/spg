@@ -3,6 +3,15 @@
 //! PostgreSQL's one 22003 is two MySQL errnos (1264, 1690), and its 42704
 //! covers types and operator classes MySQL would not number as a key.
 
+/// What a MySQL session's text is parsed in: a token index maps elsewhere
+/// in another dialect.
+pub(super) const MYSQL: spg_sql::lexer::Dialect = spg_sql::lexer::Dialect {
+    backslash_escapes: true,
+    double_quoted_identifiers: false,
+    speaks_mysql: true,
+    older_release: false,
+};
+
 /// A statement stopped by `KILL QUERY`, in MySQL's number and words.
 pub(super) fn interrupted() -> (u16, &'static str, String) {
     (1317, "70100", "Query execution was interrupted".to_string())
@@ -231,7 +240,11 @@ pub(super) fn of_parse_error(
     if p.message.starts_with("Conflicting declarations: ") {
         return (1302, "HY000", p.message.clone());
     }
-    let text = super::mysql_syntax_error_text(sql, p.token_pos);
+    // MySQL has no WITH query that changes rows: its grammar stops at the verb
+    let nested = (p.message == spg_sql::element_position::NESTED_WRITE)
+        .then(|| spg_sql::element_position::modifying_with_verb(sql, MYSQL))
+        .flatten();
+    let text = super::mysql_syntax_error_text(sql, nested.unwrap_or(p.token_pos));
     (1064, "42000", text)
 }
 

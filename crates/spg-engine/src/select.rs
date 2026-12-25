@@ -1604,7 +1604,7 @@ impl Engine {
             // SPG's own executor plumbing ("the top-level mutable entry"), which means nothing to a
             // client.
             return Err(EngineError::Unsupported(
-                "WITH clause containing a data-modifying statement must be at the top level".into(),
+                spg_sql::element_position::NESTED_WRITE.into(),
             ));
         }
         let mut body = stmt.clone();

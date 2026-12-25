@@ -26,7 +26,7 @@ pub use operator_before::{catalog_operator_at, operator_position};
 pub use repeated_key::repeated_key_position;
 pub use set_ops::set_operation_position;
 pub use ungrouped::ungrouped_column_position;
-pub use with_query::modifying_with_position;
+pub use with_query::{NESTED_WRITE, modifying_with_position, modifying_with_verb};
 
 /// One value a statement writes, by its place in the statement.
 #[derive(Debug, Clone, PartialEq, Eq)]

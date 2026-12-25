@@ -231,9 +231,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
                 || msg.contains("RETURN NEXT in a non-SETOF function")
             {
                 "42804"
-            } else if msg.ends_with("materialized views cannot be unlogged")
+            } else if msg.ends_with("s cannot be unlogged")
                 || msg.ends_with("FETCH statement cannot return multiple rows")
-                || msg.ends_with("partitioned tables cannot be unlogged")
+                || msg.ends_with(spg_sql::element_position::NESTED_WRITE)
             {
                 "0A000"
             } else if msg.contains("relation \"") && msg.ends_with("\" does not exist") {

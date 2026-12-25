@@ -13,6 +13,7 @@ use spg_sql::namespace::is_qualified;
 use spg_storage::shown_relname;
 
 use super::super::written;
+use super::nested_writes::holds_a_list;
 use super::{Found, Item, Walk, missing};
 
 impl Walk<'_> {
@@ -30,7 +31,7 @@ impl Walk<'_> {
             None if qualified && !is_qualified(name) => name,
             None => return self.note_missing(name, qualified, SrcToken::NONE),
         };
-        if self.missing.is_none() && !self.in_public(bare) {
+        if !self.skips_names && self.missing.is_none() && !self.in_public(bare) {
             let written = alloc::format!("public\0{bare}");
             self.missing = Some(missing(&written, SrcToken::NONE));
         }
@@ -70,6 +71,7 @@ impl Walk<'_> {
     /// FROM and a DELETE's USING, is one level with the rule's `new` and
     /// `old`, whatever the rule's event.
     pub(super) fn rule_action(&mut self, stmt: &Statement) -> Found {
+        self.own_list = holds_a_list(stmt);
         let seed = || {
             ["new", "old"].map(|name| Item {
                 name: String::from(name),

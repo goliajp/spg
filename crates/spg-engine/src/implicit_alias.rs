@@ -20,6 +20,7 @@ mod scalar_item;
 mod scopes;
 mod whole_row;
 use dml::{delete, insert, merge, update};
+pub(crate) use duplicate::in_text as nested_write_in_text;
 pub use duplicate::is_refusal as is_duplicate_name_refusal;
 pub(crate) use refused::ALIASED_REFERENCE;
 use refused::INVALID_REFERENCE;

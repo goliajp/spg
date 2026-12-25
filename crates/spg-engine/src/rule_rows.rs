@@ -47,6 +47,7 @@ impl Engine {
             for (at, text) in rule.commands.iter().enumerate() {
                 let mut parsed =
                     spg_sql::parser::parse_stored_statement(text).map_err(EngineError::Parse)?;
+                self.refuse_nested_writes_in_rule(&parsed)?;
                 keep_names(&mut parsed);
                 let mut set: Option<(Vec<ColumnSchema>, Vec<Row<'static>>)> = None;
                 let mut n = 0;

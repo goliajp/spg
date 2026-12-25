@@ -8,7 +8,8 @@
 //!
 //! PostgreSQL analyses a statement's parts in order and stops at the first
 //! error, so a relation that does not exist, met before the second name,
-//! is refused as missing (42P01) instead.
+//! is refused as missing (42P01) instead. A WITH query that changes rows
+//! outside the statement's own WITH list is refused in the same order.
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -24,10 +25,12 @@ use spg_storage::Catalog;
 use super::Scopes;
 
 mod items;
+mod nested_writes;
 mod routines;
 mod writes;
 
 use items::made_up;
+pub(crate) use nested_writes::in_text;
 
 /// PostgreSQL's refusal of `name` given twice; it has no position.
 fn refusal(name: &str) -> ParseError {
@@ -79,11 +82,12 @@ pub fn is_refusal(message: &str) -> bool {
 
 impl crate::Engine {
     /// [`refusal`] of the first name `stmt` gives two items of one level,
-    /// or the relation met before it that does not exist. `Ok(true)` when
+    /// or that of a WITH query that changes rows below the top level, or
+    /// the relation met before it that does not exist. `Ok(true)` when
     /// two items of one bare name were read apart by what the search path
     /// reaches: the statement may then not be kept past a change of path.
     /// A statement a log replays committed when it first ran, and a MySQL
-    /// session has its own rule.
+    /// session has its own rule for the names.
     pub(crate) fn refuse_duplicate_names(&self, stmt: &Statement) -> Result<bool, ParseError> {
         self.walk_for_duplicate_names(|w| w.statement(stmt))
     }
@@ -93,7 +97,7 @@ impl crate::Engine {
         &self,
         run: impl FnOnce(&mut Walk<'_>) -> Found,
     ) -> Result<bool, ParseError> {
-        if self.sess().speaks_mysql || crate::replay_mode::active() {
+        if crate::replay_mode::active() {
             return Ok(false);
         }
         let cat = self.active_catalog();
@@ -110,10 +114,13 @@ impl crate::Engine {
         };
         let cells = (core::cell::Cell::new(false), core::cell::Cell::new(false));
         let mut walk = Walk::new(cat, &cells, &resolves);
+        walk.skips_names = self.sess().speaks_mysql;
         match run(&mut walk) {
-            Ok(()) => Ok(walk.read_apart || cells.1.get()),
+            Ok(()) => Ok(!walk.skips_names && (walk.read_apart || cells.1.get())),
             Err(name) => Err((walk.missing.take()).unwrap_or_else(|| {
-                if walk.merge_clash {
+                if walk.nested_write {
+                    nested_writes::refusal()
+                } else if walk.merge_clash {
                     merge_refusal(&name)
                 } else {
                     refusal(&name)
@@ -152,6 +159,13 @@ struct Walk<'a> {
     read_apart: bool,
     /// The name given twice is a MERGE's target and source.
     merge_clash: bool,
+    /// Names are not judged: a MySQL session reads them by its own rule, and
+    /// a stored rule's were judged when it was made.
+    skips_names: bool,
+    /// The next WITH list is the statement's own.
+    own_list: bool,
+    /// The refusal is of a WITH query below the top level, not of a name.
+    nested_write: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -172,12 +186,16 @@ impl<'a> Walk<'a> {
             missing: None,
             read_apart: false,
             merge_clash: false,
+            skips_names: false,
+            own_list: false,
+            nested_write: false,
         }
     }
 }
 
 impl Walk<'_> {
     fn statement(&mut self, stmt: &Statement) -> Found {
+        self.own_list = nested_writes::holds_a_list(stmt);
         match stmt {
             Statement::Select(s) => self.select(s),
             Statement::Insert(i) => self.insert(i),
@@ -208,6 +226,7 @@ impl Walk<'_> {
         ctes: &[spg_sql::ast::Cte],
         f: impl FnOnce(&mut Self) -> Found,
     ) -> Found {
+        let own_list = core::mem::take(&mut self.own_list);
         let with = self.scopes.ctes.len();
         if ctes.iter().any(|c| c.recursive) {
             self.scopes.ctes.extend(ctes.iter().map(|c| c.name.clone()));
@@ -220,7 +239,8 @@ impl Walk<'_> {
                 CteBody::Update(u) => self.update(u),
                 CteBody::Delete(d) => self.delete(d),
                 CteBody::Merge(m) => self.merge(m),
-            };
+            }
+            .and_then(|()| self.write_at_top(cte, own_list));
             if found.is_err() {
                 break;
             }
@@ -316,7 +336,7 @@ impl Walk<'_> {
 
     /// Remembers `name` when it is the first relation met that does not exist.
     fn note_missing(&mut self, name: &str, qualified: bool, token: SrcToken) {
-        if self.missing.is_none() && !(self.resolves)(name, qualified) {
+        if !self.skips_names && self.missing.is_none() && !(self.resolves)(name, qualified) {
             self.missing = Some(missing(name, token));
         }
     }

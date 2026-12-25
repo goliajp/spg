@@ -26,14 +26,33 @@ impl crate::Engine {
             .map_err(in_body)
     }
 
-    /// [`Self::refuse_duplicate_names_in_body`] for a body that is one query.
+    /// A stored rule's `command` refused for a WITH query that changes rows
+    /// below its top level: one made before that was refused may hold it.
+    pub(crate) fn refuse_nested_writes_in_rule(
+        &self,
+        command: &Statement,
+    ) -> Result<(), EngineError> {
+        (self.walk_for_duplicate_names(|w| {
+            w.skips_names = true;
+            w.rule_action(command)
+        }))
+        .map(drop)
+        .map_err(in_body)
+    }
+
+    /// [`Self::refuse_duplicate_names_in_body`] for a body that is one query,
+    /// which is run where no WITH query may change rows: one in its own list
+    /// is left for that to refuse, with the routine's place in the error.
     pub(crate) fn refuse_duplicate_names_in_query(
         &self,
         q: &SelectStatement,
     ) -> Result<(), EngineError> {
-        (self.walk_for_duplicate_names(|w| w.select(q)))
-            .map(drop)
-            .map_err(in_body)
+        (self.walk_for_duplicate_names(|w| {
+            w.own_list = true;
+            w.select(q)
+        }))
+        .map(drop)
+        .map_err(in_body)
     }
 
     /// [`Self::refuse_duplicate_names_in_body`] for a body that is one

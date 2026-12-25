@@ -212,3 +212,30 @@ fn copy_to_file_writes_pg_identical_bytes() {
     assert!(!got.contains("os error"), "{got}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A query that changes rows below its top level is refused before it runs,
+/// and no file is written, as on PostgreSQL 18.6.
+#[test]
+fn copy_to_file_refuses_a_nested_write() {
+    let dir = tmp("copy-nested");
+    let out = dir.join("out.txt");
+    let mut db = Database::open_in_memory();
+    db.execute("CREATE TABLE ct (a int)").unwrap();
+    db.execute("INSERT INTO ct VALUES (1)").unwrap();
+    let to = format!("TO '{}'", out.display());
+    let got = db
+        .execute(&format!(
+            "COPY (WITH w AS (WITH i AS (DELETE FROM ct) INSERT INTO ct VALUES (2) RETURNING a) \
+             SELECT a FROM w) {to}"
+        ))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        got.contains("WITH clause containing a data-modifying statement must be at the top level"),
+        "{got}"
+    );
+    assert!(!out.exists());
+    db.execute(&format!("COPY ct {to}")).unwrap();
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "1\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}

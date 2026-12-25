@@ -104,6 +104,8 @@ impl Engine {
         mut stmt: Statement,
         cancel: CancelToken<'_>,
     ) -> Result<(), EngineError> {
+        // a view may read what the elements before it made
+        self.refuse_duplicate_names(&stmt)?;
         crate::collate_assign::check_statement(self, &stmt)?;
         self.refuse_nested_types(&stmt)?;
         self.bind_written_relations(&mut stmt);

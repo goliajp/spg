@@ -130,6 +130,25 @@ the current build; this file is a release-organized view.
 
 ### Fixed
 
+- A `WITH` query that changes rows is refused when it is not in the
+  statement's own `WITH` list, as in PostgreSQL 18.6: `WITH clause containing
+  a data-modifying statement must be at the top level` (0A000), and nothing
+  is changed. SPG 9.1.0 ran one in the `WITH` list of
+  another query's `INSERT`, `UPDATE`, `DELETE` or `MERGE`, also in `COPY
+  (query) TO` and a prepared statement. It let one pass where the row did not
+  need it (`LIMIT`, `OFFSET`, a `WINDOW` nothing uses), and accepted one in
+  `EXPLAIN`, `CREATE RULE`, `CREATE POLICY` and `CREATE FUNCTION`.
+  All of these are refused now, as is a view in `CREATE SCHEMA`: at `Parse` for
+  a statement PostgreSQL analyses there, at `Execute` for any other, such as
+  `CREATE VIEW`, `CREATE RULE` or `PREPARE`. A `DO` block, a PL/pgSQL
+  function or trigger and a procedure that hold one are refused as they run,
+  and a rule made before as it fires. A MySQL session answers error 1064, as
+  MySQL 9.7.2 does. A `WITH` query that changes rows in the statement's own
+  list runs as before.
+- `COPY (query) TO` a file, and a view inside `CREATE SCHEMA`, are refused
+  when the query gives one name to two `FROM` items (`table name "t" specified
+  more than once`, 42712), as in PostgreSQL 18.6. SPG 9.1.0 wrote the file for
+  `COPY (SELECT 1 FROM t, t)`, and read no view inside `CREATE SCHEMA`.
 - A transaction that keeps a snapshot goes on seeing every row of it while
   others write and vacuum. A `REPEATABLE READ` or `SERIALIZABLE` transaction,
   or an open cursor, that began while another transaction was in flight could

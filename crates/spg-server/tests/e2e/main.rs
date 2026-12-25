@@ -816,6 +816,7 @@ mod e2e_nested_call_names_920;
 mod e2e_nested_exception_920;
 mod e2e_nested_outer_refs_920;
 mod e2e_nested_reads_920;
+mod e2e_nested_with_write_920;
 mod e2e_nested_writing_call_920;
 mod e2e_network_bit_arrays_920;
 mod e2e_nextval_in_defaults_920;

@@ -122,6 +122,9 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
     // 9.0.0 — a name the engine could not resolve carries the token of the
     // reference that named it, so it gets a `Position`, as on PostgreSQL.
     let token = match e {
+        EngineError::Parse(pe) if pe.message == spg_sql::element_position::NESTED_WRITE => {
+            return spg_sql::element_position::modifying_with_position(sql, PG);
+        }
         // a relation found missing where the statement holds no token for it (a DML target)
         EngineError::Parse(pe) if pe.token_pos == usize::MAX => {
             let name = (pe.message.strip_prefix("relation \""))
@@ -245,9 +248,7 @@ pub(super) fn raw_error_position(e: &EngineError, sql: &str) -> Option<usize> {
                     return Some(pos);
                 }
                 let bare = crate::strip_internal_error_prefixes(&msg);
-                if bare
-                    == "WITH clause containing a data-modifying statement must be at the top level"
-                {
+                if bare == spg_sql::element_position::NESTED_WRITE {
                     return spg_sql::element_position::modifying_with_position(sql, PG);
                 }
                 // an operator no types match: at the operator

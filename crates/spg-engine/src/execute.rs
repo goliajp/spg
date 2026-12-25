@@ -3039,16 +3039,16 @@ impl Engine {
         })
     }
 
-    /// v7.39 (read01 round 94) — the `COPY (<query>) TO STDOUT` renderer. Executes the inner
-    /// statement and encodes its result set into a single `copy` text column (one row per COPY
-    /// line, header first when asked), exactly like the table form's tail — the difference is only
-    /// where the rows and their column types come from.
+    /// The `COPY (<query>) TO` renderer. Executes the inner statement and encodes its result set
+    /// into a single `copy` text column (one row per COPY line, header first when asked), like the
+    /// table form's tail: only where the rows and their column types come from differs.
     fn exec_copy_to_query(
         &mut self,
         query: &Statement,
         options: &spg_sql::ast::CopyOptions,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
+        self.refuse_duplicate_names(query)?;
         let (result_cols, result_rows) = match self.dispatch_stmt_inner(query.clone(), cancel)? {
             QueryResult::Rows { columns, rows } => (columns, rows),
             _ => {
