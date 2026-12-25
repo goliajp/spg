@@ -6,13 +6,13 @@ use alloc::string::String;
 use spg_sql::ast::{Expr, SelectItem};
 use spg_storage::ColumnSchema;
 
-/// The argument or item whose user type the call `e` is of.
-pub(super) fn arm<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e Expr> {
+/// The argument or item whose user type the call `e` is of, and that type's
+/// name, looked for once a level.
+pub(super) fn arm<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<(&'e Expr, &'e str)> {
+    let named = |a: &'e Expr| super::expr_enum_type_name(a, columns).map(|n| (a, n));
     if let Expr::ScalarSubquery(s) = e {
         return match (s.from.is_none(), s.items.as_slice()) {
-            (true, [SelectItem::Expr { expr, .. }]) => {
-                super::expr_enum_type_name(expr, columns).map(|_| expr)
-            }
+            (true, [SelectItem::Expr { expr, .. }]) => named(expr),
             _ => None,
         };
     }
@@ -23,10 +23,7 @@ pub(super) fn arm<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e Ex
     let keeps = ["coalesce", "nullif", "greatest", "least", "max", "min"]
         .iter()
         .any(|n| name.eq_ignore_ascii_case(n));
-    keeps.then(|| {
-        args.iter()
-            .find(|a| super::expr_enum_type_name(a, columns).is_some())
-    })?
+    keeps.then(|| args.iter().find_map(named))?
 }
 
 /// The user type `e` is of when its arms decide it, from `key`, the type

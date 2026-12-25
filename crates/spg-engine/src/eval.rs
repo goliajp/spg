@@ -1649,6 +1649,7 @@ fn mysql_int_operand(v: &Value<'_>) -> Option<i128> {
 }
 
 fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&'e str> {
+    crate::bump_counter!(crate::cost_counters::USER_TYPE_LOOKUPS);
     match e {
         // an array element, or a CASE with an enum branch, is that enum; calls in `enum_calls`
         Expr::ArraySubscript { target, .. } => expr_enum_type_name(target, columns),
@@ -1662,15 +1663,14 @@ fn expr_enum_type_name<'e>(e: &'e Expr, columns: &'e [ColumnSchema]) -> Option<&
             .chain(else_branch.as_deref())
             .find_map(|b| expr_enum_type_name(b, columns)),
         e @ (Expr::FunctionCall { .. } | Expr::WindowFunction { .. } | Expr::ScalarSubquery(_)) => {
-            enum_calls::arm(e, columns).and_then(|a| expr_enum_type_name(a, columns))
+            enum_calls::arm(e, columns).map(|(_, name)| name)
         }
         Expr::Cast {
             target: CastTarget::Named(n),
             ..
         } => Some(n.as_str()),
         Expr::Column(c) => row_column(columns, c)
-            // a domain column carries its name in a field of its own; either
-            // is the user type the column is declared as
+            // a domain column carries its name in a field of its own
             .and_then(|col| {
                 (col.user_enum_type.as_deref())
                     .or(col.user_domain_type.as_deref())
@@ -1740,7 +1740,7 @@ fn deciding_type_key(
             .find(|b| expr_enum_type_name(b, columns).is_some())
             .and_then(|b| deciding_type_key(b, columns, cat)),
         e @ (Expr::FunctionCall { .. } | Expr::WindowFunction { .. } | Expr::ScalarSubquery(_)) => {
-            deciding_type_key(enum_calls::arm(e, columns)?, columns, cat)
+            deciding_type_key(enum_calls::arm(e, columns)?.0, columns, cat)
         }
         Expr::Cast {
             target: CastTarget::Named(n),

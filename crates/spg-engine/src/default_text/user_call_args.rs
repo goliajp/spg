@@ -9,11 +9,12 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CallSyntax, CastTarget, Expr, Literal, SelectStatement};
-use spg_storage::{Catalog, ColumnSchema, OidClass};
+use spg_sql::ast::{CastTarget, Expr, Literal, SelectStatement};
+use spg_storage::{Catalog, ColumnSchema, DataType, OidClass};
 
 use crate::default_text::user_resolve::{Reached, reach_call, refusal};
 use crate::default_text::{Arg, Unresolved};
+use crate::describe::call_args::{CallArgs, Typed};
 
 mod shadowed;
 pub(crate) use shadowed::{bind_shadowing, bind_shadowing_call, write_call, write_calls};
@@ -22,6 +23,29 @@ pub(crate) use shadowed::{bind_shadowing, bind_shadowing_call, write_call, write
 /// none yet, a column or a cast of a user type has that type's. `None`
 /// where it cannot be told without a value, or is a placeholder's.
 pub(crate) fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<Arg> {
+    kind_of(e, cols, cat, &|| {
+        let typed = Typed::of(e, cols, Some(cat));
+        // not the first overload's result: the call's type cannot be told
+        typed.ty().filter(|_| !typed.overload_open(e, cat))
+    })
+}
+
+/// [`arg_kind`], `typed` the type `e` is described with, asked for only
+/// where it decides.
+fn kind_of(
+    e: &Expr,
+    cols: &[ColumnSchema],
+    cat: &Catalog,
+    typed: &dyn Fn() -> Option<DataType>,
+) -> Option<Arg> {
+    let known = || {
+        let mut placeholder = false;
+        crate::describe::walk_expr(e, &mut |n| placeholder |= matches!(n, Expr::Placeholder(_)));
+        if placeholder {
+            return None;
+        }
+        typed().map(|ty| Arg::Known(crate::system_catalog::pg_type_oid(ty)))
+    };
     let user = |key: &str| {
         crate::user_type_arrays::type_identity(cat, key, false).map(|(oid, _)| Arg::Known(oid))
     };
@@ -29,12 +53,6 @@ pub(crate) fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option
         Expr::Literal(Literal::String(_) | Literal::Null) => Some(Arg::Unknown),
         Expr::Variadic(inner) => arg_kind(inner, cols, cat),
         Expr::Placeholder(_) => None,
-        // not the first overload's result: the call's type cannot be told
-        Expr::FunctionCall {
-            name,
-            args,
-            syntax: CallSyntax::Written,
-        } if return_unknown(cat, name, args, cols) => None,
         Expr::Column(c) => {
             let col = crate::describe::columns::column(cols, c);
             match col.and_then(|k| k.user_enum_type.as_ref().or(k.user_domain_type.as_ref())) {
@@ -45,7 +63,7 @@ pub(crate) fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option
                     .and_then(|k| crate::user_type_arrays::column_user_type(cat, k))
                 {
                     Some((key, false)) => user(key),
-                    _ => known(e, cols, cat),
+                    _ => known(),
                 },
             }
         }
@@ -57,21 +75,11 @@ pub(crate) fn arg_kind(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option
                 Some((key, false)) => user(&key),
                 Some((key, true)) => crate::user_type_arrays::type_identity(cat, &key, true)
                     .map(|(oid, _)| Arg::Known(oid)),
-                None => known(e, cols, cat),
+                None => known(),
             }
         }
-        _ => known(e, cols, cat),
+        _ => known(),
     }
-}
-
-fn known(e: &Expr, cols: &[ColumnSchema], cat: &Catalog) -> Option<Arg> {
-    let mut placeholder = false;
-    crate::describe::walk_expr(e, &mut |n| placeholder |= matches!(n, Expr::Placeholder(_)));
-    if placeholder {
-        return None;
-    }
-    let ty = crate::describe::describe_expr_in(e, cols, Some(cat))?.ty;
-    Some(Arg::Known(crate::system_catalog::pg_type_oid(ty)))
 }
 
 /// The argument types of a call and what they reach; `None` when no user
@@ -81,6 +89,15 @@ pub(crate) fn reach<'c>(
     name: &str,
     args: &[Expr],
     cols: &[ColumnSchema],
+) -> Option<(Vec<Arg>, Result<Reached<'c>, Unresolved>)> {
+    reach_typed(cat, name, &CallArgs::new(args, cols, Some(cat)))
+}
+
+/// [`reach`] over arguments a call has typed.
+pub(crate) fn reach_typed<'c>(
+    cat: &'c Catalog,
+    name: &str,
+    args: &CallArgs<'_>,
 ) -> Option<(Vec<Arg>, Result<Reached<'c>, Unresolved>)> {
     // no user function is kept in information_schema, and `public`'s is another
     if crate::eval::functions::info_schema_helpers::qualified(name).is_some() {
@@ -92,10 +109,15 @@ pub(crate) fn reach<'c>(
     {
         return None;
     }
-    let kinds = (args.iter())
-        .map(|a| arg_kind(a, cols, cat))
+    let kinds = (args.exprs.iter().enumerate())
+        .map(|(i, e)| {
+            kind_of(e, args.cols, cat, &|| {
+                let typed = args.typed(i)?;
+                typed.ty().filter(|_| !typed.overload_open(e, cat))
+            })
+        })
         .collect::<Option<Vec<_>>>()?;
-    let gathered = matches!(args.last(), Some(Expr::Variadic(_)));
+    let gathered = matches!(args.exprs.last(), Some(Expr::Variadic(_)));
     let reached = reach_call(cat, name, &kinds, gathered)?;
     Some((kinds, reached))
 }
@@ -182,11 +204,21 @@ pub(crate) fn returns<'c>(
         Some((_, Ok(Reached::Builtin | Reached::Helper))) => return None,
         _ => {}
     }
-    let defs = cat.functions_on_path(name);
+    declared_by_all(&cat.functions_on_path(name))
+}
+
+/// The return type every one of `defs` declares.
+fn declared_by_all<'c>(defs: &[&'c spg_storage::FunctionDef]) -> Option<&'c str> {
     let declared = defs.first()?.returns.trim();
     defs.iter()
         .all(|d| d.returns.trim() == declared)
         .then_some(declared)
+}
+
+/// Whether the user functions a call of `name` finds disagree on what they return.
+pub(crate) fn returns_differ(cat: &Catalog, name: &str) -> bool {
+    let defs = cat.functions_on_path(name);
+    !defs.is_empty() && declared_by_all(&defs).is_none()
 }
 
 /// Whether a call of a user function's name reaches no overload by its
@@ -198,11 +230,7 @@ pub(crate) fn return_unknown(
     args: &[Expr],
     cols: &[ColumnSchema],
 ) -> bool {
-    let builtin = matches!(
-        reach(cat, name, args, cols),
-        Some((_, Ok(Reached::Builtin | Reached::Helper)))
-    );
-    !builtin && !cat.functions_on_path(name).is_empty() && returns(cat, name, args, cols).is_none()
+    returns_differ(cat, name) && !matches!(reach(cat, name, args, cols), Some((_, Ok(_))))
 }
 
 /// The user function a call reaches by the declared types of its arguments

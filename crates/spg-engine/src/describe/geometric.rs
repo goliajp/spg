@@ -3,9 +3,8 @@
 //! boolean, `lseg # lseg` a point.
 
 use spg_sql::ast::{BinOp, Expr};
-use spg_storage::{Catalog, ColumnSchema, DataType};
+use spg_storage::DataType;
 
-use super::describe_expr_in;
 use crate::default_text::Arg;
 
 const fn is_geometric(t: DataType) -> bool {
@@ -28,13 +27,12 @@ pub(super) fn untyped(e: &Expr) -> bool {
 
 /// The type of `lhs op rhs`, `lhs` described as `left`, where either side is
 /// geometric; an untyped side is read as the operator it reaches takes it.
-/// The right side is described only then, so a long chain stays linear.
+/// `right`, the right side's type, is asked for only then, so a long chain stays linear.
 pub(super) fn answer(
     op: BinOp,
     (lhs, left): (&Expr, DataType),
     rhs: &Expr,
-    cols: &[ColumnSchema],
-    cat: Option<&Catalog>,
+    right: impl FnOnce() -> Option<DataType>,
 ) -> Option<DataType> {
     use BinOp::{Add, Div, Mul, Sub};
     // the arithmetic operators are resolved where every type's are
@@ -48,7 +46,7 @@ pub(super) fn answer(
             Arg::Known(crate::system_catalog::pg_type_oid(t))
         }
     };
-    let right = describe_expr_in(rhs, cols, cat)?.ty;
+    let right = right()?;
     if !is_geometric(left) && !is_geometric(right) {
         return None;
     }

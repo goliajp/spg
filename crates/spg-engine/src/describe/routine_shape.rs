@@ -1,44 +1,44 @@
 //! The type a call of a routine no built-in table describes returns.
 
-use spg_sql::ast::{CallSyntax, Expr};
+use spg_sql::ast::Expr;
 use spg_storage::{Catalog, ColumnSchema};
 
 use super::ExprShape;
+use super::call_args::{CallArgs, Typed};
+use crate::default_text::user_resolve::Reached;
 
-/// The shape of the call `e`.
-pub(super) fn call_shape(
-    e: &Expr,
-    cols: &[ColumnSchema],
-    cat: Option<&Catalog>,
-) -> Option<ExprShape> {
-    let Expr::FunctionCall { name, args, syntax } = e else {
-        return None;
+/// The call `e` of `args`, typed.
+pub(super) fn typed_call(e: &Expr, args: &CallArgs<'_>) -> Typed {
+    let Expr::FunctionCall { name, syntax, .. } = e else {
+        return Typed {
+            shape: None,
+            reached: false,
+        };
     };
-    reached_user_shape(name, *syntax, args, cols, cat)
+    let reached = (args.cat.filter(|_| syntax.is_written()))
+        .and_then(|cat| crate::default_text::user_call_args::reach_typed(cat, name, args))
+        .and_then(|(_, reached)| reached.ok());
+    // a call whose arguments' declared types reach a user function, a
+    // built-in of its name or another overload there or not
+    let user = match &reached {
+        Some(Reached::User(def, _)) => declared_shape(name, &def.returns),
+        _ => None,
+    };
+    let shape = user
         .or_else(|| {
-            let mut sh = super::function_return_shape(name, args, cols, cat)?;
+            let mut sh = super::function_return_shape(name, args)?;
             if sh.name == "?column?" {
-                sh.name = super::pg_select_item_name(e, cols);
+                sh.name = super::pg_select_item_name(e, args.cols);
             }
             Some(sh)
         })
         // a call the map does not know is a user function, typed by its
         // declared return type at any depth (`f() + 1`)
-        .or_else(|| user_function_shape(name, *syntax, args.len(), cat))
-}
-
-/// The shape of a call whose arguments' declared types reach a user
-/// function, a built-in of its name or another overload there or not.
-fn reached_user_shape(
-    name: &str,
-    syntax: CallSyntax,
-    args: &[Expr],
-    cols: &[ColumnSchema],
-    cat: Option<&Catalog>,
-) -> Option<ExprShape> {
-    let cat = cat.filter(|_| syntax.is_written())?;
-    let def = crate::default_text::user_call_args::reached_over(cat, name, args, cols)?;
-    declared_shape(name, &def.returns)
+        .or_else(|| user_function_shape(name, *syntax, args.exprs.len(), args.cat));
+    Typed {
+        shape,
+        reached: reached.is_some(),
+    }
 }
 
 /// Whether a call in `e` reaches a user function by its arguments'

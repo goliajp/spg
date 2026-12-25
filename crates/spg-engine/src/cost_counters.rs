@@ -37,6 +37,11 @@ pub static BUILTIN_NAME_LOOKUPS: AtomicU64 = AtomicU64::new(0);
 /// MySQL regexp patterns compiled: a literal one in a compiled predicate
 /// compiles once for the statement, not once per row.
 pub static MYSQL_REGEX_COMPILES: AtomicU64 = AtomicU64::new(0);
+/// Expressions typed from their text (`describe`): a nested call's grow
+/// with its depth, not doubling with each level.
+pub static EXPRESSION_TYPINGS: AtomicU64 = AtomicU64::new(0);
+/// Expressions asked for the user type they are of, grown the same way.
+pub static USER_TYPE_LOOKUPS: AtomicU64 = AtomicU64::new(0);
 /// Texts read as a vector or a halfvec.
 pub static VECTOR_TEXT_PARSES: AtomicU64 = AtomicU64::new(0);
 /// SQL-standard routine bodies parsed to see what they read, call or

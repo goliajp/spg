@@ -9,9 +9,10 @@ use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, Literal};
 use spg_sql::interval_typmod::{IntervalFields, IntervalTypmod};
-use spg_storage::{Catalog, ColumnSchema, DataType};
+use spg_storage::{ColumnSchema, DataType};
 
 use super::ExprShape;
+use super::call_args::CallArgs;
 
 /// The NULL a CASE without an ELSE answers.
 pub(crate) const NULL: Expr = Expr::Literal(Literal::Null);
@@ -64,35 +65,31 @@ pub(crate) fn regclass_with_integer(types: &[DataType]) -> bool {
         })
 }
 
-/// The shape of sibling inputs `inputs`, in PostgreSQL's order; `None` when
-/// none can be described.
-pub(super) fn shape_of<'e>(
-    inputs: impl Iterator<Item = &'e Expr> + Clone,
-    schema_cols: &[ColumnSchema],
-    cat: Option<&Catalog>,
+/// The shape of sibling `inputs`, each with its type, in PostgreSQL's order;
+/// `None` when none can be described.
+pub(super) fn shape_of(
+    inputs: &[(&Expr, Option<DataType>)],
     name: &str,
     resolve: fn(&[DataType]) -> Option<DataType>,
 ) -> Option<ExprShape> {
     let types: Vec<DataType> = inputs
-        .clone()
-        .filter(|e| !untyped(e))
-        .filter_map(|e| super::describe_expr_in(e, schema_cols, cat).map(|s| s.ty))
+        .iter()
+        .filter(|(e, _)| !untyped(e))
+        .filter_map(|(_, t)| *t)
         .collect();
     let ty = match resolve(&types) {
         Some(t) => t,
         // all untyped: a string literal is text, as PostgreSQL resolves it
         None => {
             let probe = inputs
-                .clone()
-                .find(|e| !matches!(e, Expr::Literal(Literal::Null) | Expr::Placeholder(_)))
-                .or_else(|| inputs.clone().next())?;
-            super::describe_expr_in(probe, schema_cols, cat)?.ty
+                .iter()
+                .find(|(e, _)| !matches!(e, Expr::Literal(Literal::Null) | Expr::Placeholder(_)))
+                .or_else(|| inputs.first())?;
+            probe.1?
         }
     };
     // a length or precision survives only when every input has it
-    let kept = inputs.clone().all(|e| {
-        !untyped(e) && super::describe_expr_in(e, schema_cols, cat).is_some_and(|s| s.ty == ty)
-    });
+    let kept = inputs.iter().all(|(e, t)| !untyped(e) && *t == Some(ty));
     Some(ExprShape {
         name: alloc::string::String::from(name),
         ty: if kept { ty } else { without_modifier(ty) },
@@ -125,14 +122,12 @@ pub(crate) fn without_modifier(t: DataType) -> DataType {
 /// NULLIF is its first argument as the `=` it compares with reads it: a
 /// varchar, or a char beside text, as text, a number widened to the
 /// other's type.
-pub(super) fn nullif_shape(args: &[Expr], schema_cols: &[ColumnSchema]) -> Option<ExprShape> {
-    let [a, b] = args else {
+pub(super) fn nullif_shape(args: &CallArgs<'_>) -> Option<ExprShape> {
+    let [a, b] = args.exprs else {
         return None;
     };
-    let first = super::describe_expr(a, schema_cols)?.ty;
-    let other = (!untyped(b))
-        .then(|| super::describe_expr(b, schema_cols).map(|s| s.ty))
-        .flatten();
+    let first = args.ty(0)?;
+    let other = (!untyped(b)).then(|| args.ty(1)).flatten();
     let ty = match (first, other) {
         (_, Some(other)) if untyped(a) => without_modifier(other),
         (DataType::Varchar(_), _) => DataType::Text,

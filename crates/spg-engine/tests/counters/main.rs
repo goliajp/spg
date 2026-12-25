@@ -14,6 +14,7 @@ mod composite_eq_probe_903;
 mod depend_body_reads_920;
 mod drop_body_reads_920;
 mod mysql_regexp_compiled_920;
+mod nested_calls_920;
 mod per_row_parse_920;
 mod pred_int_lane_counters;
 mod prepared_fold_920;

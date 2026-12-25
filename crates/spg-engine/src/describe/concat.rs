@@ -68,14 +68,17 @@ pub(super) fn shape(
     cols: &[ColumnSchema],
     cat: Option<&Catalog>,
 ) -> Option<ExprShape> {
-    let ty = |e: &Expr, other: &Expr| match e {
-        Expr::Literal(Literal::String(_)) => describe_expr_in(other, cols, cat)
-            .map(|s| s.ty)
-            .filter(|t| own_concat(*t))
-            .or(Some(DataType::Text)),
-        _ => describe_expr_in(e, cols, cat).map(|s| s.ty),
+    let literal = |e: &Expr| matches!(e, Expr::Literal(Literal::String(_)));
+    let ty = |e: &Expr| describe_expr_in(e, cols, cat).map(|s| s.ty);
+    let (l, r) = (ty(lhs), ty(rhs));
+    let beside = |e: &Expr, own: Option<DataType>, other: Option<DataType>| {
+        if literal(e) {
+            other.filter(|t| own_concat(*t)).or(Some(DataType::Text))
+        } else {
+            own
+        }
     };
-    result(ty(lhs, rhs), ty(rhs, lhs)).map(|ty| ExprShape {
+    result(beside(lhs, l, r), beside(rhs, r, l)).map(|ty| ExprShape {
         name: "?column?".to_string(),
         ty,
         nullable: true,

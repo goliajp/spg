@@ -5,7 +5,9 @@
 //! CTE, derived table, every joined relation — is resolved and each item described against it;
 //! [`crate::tests`] pins Describe and execution against each other over a shape corpus.
 
+mod binary;
 mod bits;
+pub(crate) mod call_args;
 pub(crate) mod columns;
 mod concat;
 mod declared_items;
@@ -30,6 +32,7 @@ mod with_query;
 use crate::user_type_arrays::array_of;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use call_args::CallArgs;
 
 use spg_sql::ast::{Expr, SelectItem, SelectStatement, Statement, UnOp};
 use spg_storage::{Catalog, ColumnSchema, DataType, Value};
@@ -658,6 +661,7 @@ pub(crate) fn describe_expr_in(
     schema_cols: &[ColumnSchema],
     cat: Option<&Catalog>,
 ) -> Option<ExprShape> {
+    crate::bump_counter!(crate::cost_counters::EXPRESSION_TYPINGS);
     match e {
         Expr::UserOperator {
             name, left, right, ..
@@ -801,7 +805,9 @@ pub(crate) fn describe_expr_in(
         }
         // a function call's type, which the wire advertises, by its name an unaliased call is named
         // after the function (`count`), as the executed RowDescription names it
-        Expr::FunctionCall { .. } => routine_shape::call_shape(e, schema_cols, cat),
+        Expr::FunctionCall { args, .. } => {
+            routine_shape::typed_call(e, &CallArgs::new(args, schema_cols, cat)).shape
+        }
         // aggregate modifiers keep the inner call's type; of the ordered-set aggregates
         // percentile_cont is double precision (an array of them for an array of fractions),
         // percentile_disc and mode the type of the column ordered by, so the sort spec is read
@@ -852,12 +858,13 @@ pub(crate) fn describe_expr_in(
                     nullable: true,
                 });
             }
+            let args = CallArgs::new(args, schema_cols, cat);
             // lag / lead / first_value / last_value / nth_value report their first argument's type.
             if matches!(
                 lower.as_str(),
                 "lag" | "lead" | "first_value" | "last_value" | "nth_value"
             ) {
-                let inner = describe_expr_in(args.first()?, schema_cols, cat)?;
+                let inner = args.shape(0)?;
                 return Some(ExprShape {
                     name: lower,
                     ty: inner.ty,
@@ -882,8 +889,7 @@ pub(crate) fn describe_expr_in(
                 });
             }
             if matches!(lower.as_str(), "sum" | "avg" | "min" | "max")
-                && let Some(a) = args.first()
-                && let Some(inner) = describe_expr_in(a, schema_cols, cat)
+                && let Some(inner) = args.shape(0)
             {
                 // PG widens sum/avg; min/max keep the argument's type.
                 let ty = match (lower.as_str(), inner.ty) {
@@ -902,7 +908,7 @@ pub(crate) fn describe_expr_in(
                     nullable: true,
                 });
             }
-            let inner = function_return_shape(name, args, schema_cols, cat)?;
+            let inner = function_return_shape(name, &args)?;
             Some(ExprShape {
                 name: lower,
                 ty: inner.ty,
@@ -918,87 +924,12 @@ pub(crate) fn describe_expr_in(
             // no ELSE is an ELSE NULL
             let arms = core::iter::once(else_branch.as_deref().unwrap_or(&sibling_type::NULL))
                 .chain(branches.iter().map(|(_, t)| t));
-            sibling_type::shape_of(arms, schema_cols, cat, "case", sibling_type::resolved)
+            let arms: Vec<_> = arms
+                .map(|e| (e, describe_expr_in(e, schema_cols, cat).map(|s| s.ty)))
+                .collect();
+            sibling_type::shape_of(&arms, "case", sibling_type::resolved)
         }
-        // Binary — comparisons/logic → BOOL; anything else the left operand's shape
-        Expr::Binary { lhs, op, rhs } => {
-            use spg_sql::ast::BinOp as B;
-            match op {
-                B::Eq | B::NotEq | B::Lt | B::LtEq | B::Gt | B::GtEq | B::And | B::Or => {
-                    Some(ExprShape {
-                        name: "?column?".to_string(),
-                        ty: DataType::Bool,
-                        nullable: true,
-                    })
-                }
-                // the JSON operators that answer text, not the left
-                // operand's type the fallback below would give
-                B::JsonGetText | B::JsonGetPathText => Some(ExprShape {
-                    name: "?column?".to_string(),
-                    ty: DataType::Text,
-                    nullable: true,
-                }),
-                // The predicate forms are BOOLEAN, same measurement.
-                B::JsonContains
-                | B::TsMatch
-                | B::JsonContainedBy
-                | B::JsonPathExists
-                | B::JsonKeyExists
-                | B::JsonKeysAny
-                | B::JsonKeysAll => Some(ExprShape {
-                    name: "?column?".to_string(),
-                    ty: DataType::Bool,
-                    nullable: true,
-                }),
-                B::Concat => concat::shape(lhs, rhs, schema_cols, cat),
-                B::L2Distance | B::InnerProduct | B::CosineDistance
-                    if let Some(shape) = distances::over(lhs, schema_cols, cat) =>
-                {
-                    Some(shape)
-                }
-                // hstore's `->`: a value, or an array of them
-                B::JsonGet
-                    if describe_expr_in(lhs, schema_cols, cat).map(|s| s.ty)
-                        == Some(DataType::Hstore) =>
-                {
-                    let many = describe_expr_in(rhs, schema_cols, cat)
-                        .is_some_and(|s| crate::conversions::array_element_type(s.ty).is_some());
-                    Some(ExprShape {
-                        name: "?column?".to_string(),
-                        ty: if many {
-                            DataType::TextArray
-                        } else {
-                            DataType::Text
-                        },
-                        nullable: true,
-                    })
-                }
-                _ => {
-                    let arithmetic = matches!(op, B::Add | B::Sub | B::Mul | B::Div | B::Mod);
-                    // a parameter or an untyped literal takes the other operand's type
-                    let open = geometric::untyped;
-                    let first = if arithmetic && open(lhs) { rhs } else { lhs };
-                    let mut ty = describe_expr_in(first, schema_cols, cat)?.ty;
-                    if arithmetic
-                        && !open(rhs)
-                        && let Some(r) = describe_expr_in(rhs, schema_cols, cat)
-                    {
-                        // the type the operator answers, else the wider operand's
-                        ty = set_types::by_operator(*op, ty, r.ty)
-                            .unwrap_or_else(|| set_types::wider(ty, r.ty));
-                    }
-                    // an operator's vector answers no declared dimension
-                    let ty = geometric::answer(*op, (lhs, ty), rhs, schema_cols, cat)
-                        .or_else(|| bits::binary(op, ty))
-                        .unwrap_or(crate::eval::binop::vectors::any_dimension(ty));
-                    Some(ExprShape {
-                        name: "?column?".to_string(),
-                        ty,
-                        nullable: true,
-                    })
-                }
-            }
-        }
+        Expr::Binary { lhs, op, rhs } => binary::shape(lhs, *op, rhs, schema_cols, cat),
         // (array_agg(…))[1] — element type of the array.
         Expr::ArraySubscript { target, .. } => {
             let inner = describe_expr_in(target, schema_cols, cat)?;
@@ -1083,12 +1014,7 @@ pub(crate) fn array_element_type(ty: DataType) -> Option<DataType> {
     })
 }
 
-fn function_return_shape(
-    name: &str,
-    args: &[Expr],
-    schema_cols: &[ColumnSchema],
-    cat: Option<&Catalog>,
-) -> Option<ExprShape> {
+fn function_return_shape(name: &str, args: &CallArgs<'_>) -> Option<ExprShape> {
     if let Some(helper) = crate::eval::functions::info_schema_helpers::qualified(name) {
         return Some(ExprShape {
             name: helper.to_string(),
@@ -1097,13 +1023,19 @@ fn function_return_shape(
         });
     }
     let lc = name.to_ascii_lowercase();
-    let first = args
-        .first()
-        .and_then(|a| describe_expr_in(a, schema_cols, cat));
-    if let Some(ty) = first
-        .as_ref()
-        .and_then(|f| bits::function(&lc, f.ty).or_else(|| range_bounds::function(&lc, f.ty)))
-        .or_else(|| crate::eval::pgvector::result_type(&lc, args, schema_cols))
+    // these two type without the catalog, so before the first argument is typed with it
+    if lc == "nullif"
+        && let Some(shape) = args.without_catalog(sibling_type::nullif_shape)
+    {
+        return Some(shape);
+    }
+    let own = crate::eval::pgvector::result_type(&lc, args);
+    let first = if own.is_none() { args.shape(0) } else { None };
+    if let Some(ty) = own
+        .or_else(|| {
+            let first = first?.ty;
+            bits::function(&lc, first).or_else(|| range_bounds::function(&lc, first))
+        })
         .or_else(|| srf_types::json_srf_type(&lc))
     {
         return Some(ExprShape {
@@ -1122,13 +1054,13 @@ fn function_return_shape(
         });
     }
     let (ty, nullable) = match lc.as_str() {
-        "unnest" if args.len() == 1 && first.as_ref().is_some_and(|f| f.ty == DataType::TsVector) => {
+        "unnest" if args.exprs.len() == 1 && first.is_some_and(|f| f.ty == DataType::TsVector) => {
             (DataType::Jsonb, true)
         }
         // a series of instants has its bounds' type
         "generate_series"
             if let ty @ (DataType::Timestamp | DataType::Timestamptz) =
-                series::series_type(args, schema_cols, cat) =>
+                series::over(args) =>
         {
             (ty, true)
         }
@@ -1136,7 +1068,7 @@ fn function_return_shape(
         "array_append" | "array_remove" | "array_cat" | "array_replace" | "array_reverse"
         | "array_sort" | "trim_array" | "array_shuffle" | "array_sample"
             if let Some(ty @ (DataType::VarcharArray | DataType::JsonArray | DataType::JsonbArray | DataType::ElemArray(_))) =
-                first.as_ref().map(|f| f.ty) =>
+                first.map(|f| f.ty) =>
         {
             (ty, true)
         }
@@ -1154,13 +1086,10 @@ fn function_return_shape(
         | "pg_stat_get_checkpointer_stat_reset_time" => (DataType::Timestamptz, false),
         "current_date" => (DataType::Date, false),
         // AT TIME ZONE flips a timestamp to a timestamptz and back
-        "timezone" if args.len() == 2 => {
+        "timezone" if args.exprs.len() == 2 => {
             // a date or an untyped literal is read as a timestamptz
-            let src_is_tstz = args.get(1).is_some_and(|a| {
-                crate::eval::is_unknown_string_literal(a)
-                    || describe_expr_in(a, schema_cols, cat)
-                        .is_some_and(|s| matches!(s.ty, DataType::Timestamptz | DataType::Date))
-            });
+            let src_is_tstz = crate::eval::is_unknown_string_literal(&args.exprs[1])
+                || matches!(args.ty(1), Some(DataType::Timestamptz | DataType::Date));
             (
                 if src_is_tstz {
                     DataType::Timestamp
@@ -1264,10 +1193,10 @@ fn function_return_shape(
         // the predicates, `~`, `SIMILAR TO` and `IS DOCUMENT` among them
         "starts_with" | "regexp_like" | "__similar_to" | "__xml_is_document" => (DataType::Bool, true),
         "xmlelement" | "xmlforest" | "__xmlparse" | "__xmlpi" | "__xmlroot" => (DataType::Xml, true),
-        "__xmlserialize" => (describe_expr_in(args.get(2)?, schema_cols, cat)?.ty, true),
+        "__xmlserialize" => (args.ty(2)?, true),
         // a SQL/JSON query call's RETURNING type travels the same way
-        "__json_value" | "__json_query" => match args.get(2) {
-            Some(t @ Expr::Cast { .. }) => return describe_expr_in(t, schema_cols, cat),
+        "__json_value" | "__json_query" => match args.exprs.get(2) {
+            Some(t @ Expr::Cast { .. }) => return describe_expr_in(t, args.cols, args.cat),
             _ if name == "__json_value" => (DataType::Text, true),
             _ => (DataType::Jsonb, true),
         },
@@ -1325,14 +1254,12 @@ fn function_return_shape(
         // timestamp's type, or, with none typed, timestamptz, as PostgreSQL picks it
         "date_trunc" | "date_bin" => {
             let unknown = |e: &Expr| matches!(e, Expr::Literal(spg_sql::ast::Literal::String(_)));
-            let src = match (args.get(1)?, args.get(2)) {
-                (s, Some(origin)) if unknown(s) && !unknown(origin) => Some(origin),
+            let src = match (args.exprs.get(1)?, args.exprs.get(2)) {
+                (s, Some(origin)) if unknown(s) && !unknown(origin) => Some(2),
                 (s, _) if unknown(s) => None,
-                (s, _) => Some(s),
+                _ => Some(1),
             };
-            let ty = src.map_or(Some(DataType::Timestamptz), |src| {
-                describe_expr_in(src, schema_cols, cat).map(|s| s.ty)
-            });
+            let ty = src.map_or(Some(DataType::Timestamptz), |src| args.ty(src));
             let ty = ty.map_or(DataType::Timestamp, |t| match t {
                 DataType::Timestamptz | DataType::Date => DataType::Timestamptz,
                 _ => DataType::Timestamp,
@@ -1342,17 +1269,13 @@ fn function_return_shape(
         // PG's `date_add` / `date_subtract` take and answer timestamptz: the parser writes the
         // coercion on the first argument. MySQL's DATE_ADD gets no such cast and keeps its typing.
         "date_add" | "date_subtract" => {
-            let src = args.first()?;
-            if !matches!(
-                describe_expr_in(src, schema_cols, cat).map(|s| s.ty),
-                Some(DataType::Timestamptz)
-            ) {
+            if first?.ty != DataType::Timestamptz {
                 return None;
             }
             (DataType::Timestamptz, true)
         }
         "from_unixtime" => {
-            if args.len() >= 2 {
+            if args.exprs.len() >= 2 {
                 (DataType::Text, true)
             } else {
                 (DataType::Timestamp, true)
@@ -1373,10 +1296,7 @@ fn function_return_shape(
         "bool_and" | "bool_or" | "every" => (DataType::Bool, true),
         "string_agg" => (DataType::Text, true),
         "array_agg" => {
-            let elem = args
-                .first()
-                .and_then(|a| describe_expr_in(a, schema_cols, cat))
-                .map(|s| s.ty);
+            let elem = first.map(|f| f.ty);
             // the element type's own array, which a typed client decodes by
             // its OID; text[] only for a type with no array here
             let ty = match elem {
@@ -1405,18 +1325,15 @@ fn function_return_shape(
         }
         // the conditional family resolves one type across its arguments, an
         // untyped NULL adding nothing: `coalesce(NULL, <timestamptz>)` keeps its zone
-        "nullif" if let Some(shape) = sibling_type::nullif_shape(args, schema_cols) => {
-            return Some(shape);
-        }
         "coalesce" => {
-            return sibling_type::shape_of(args.iter(), schema_cols, cat, "?column?", sibling_type::coalesce_type);
+            return sibling_type::shape_of(&args.inputs(), "?column?", sibling_type::coalesce_type);
         }
         "greatest" | "least" | "ifnull" | "isnull" | "nullif" => {
-            return sibling_type::shape_of(args.iter(), schema_cols, cat, "?column?", sibling_type::resolved);
+            return sibling_type::shape_of(&args.inputs(), "?column?", sibling_type::resolved);
         }
         // sum / avg promote (sum(int) is bigint), as the values they send
         "sum" => {
-            let inner = describe_expr_in(args.first()?, schema_cols, cat)?;
+            let inner = first?;
             let ty = match inner.ty {
                 DataType::SmallInt | DataType::Int => DataType::BigInt,
                 DataType::BigInt => DataType::Numeric {
@@ -1436,7 +1353,7 @@ fn function_return_shape(
         // and against SPG's own values: an integer or numeric argument gives numeric, a float one
         // double precision; json_agg is json and jsonb_agg jsonb.
         "stddev" | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" | "var_pop" => {
-            let inner = describe_expr_in(args.first()?, schema_cols, cat)?;
+            let inner = first?;
             let ty = match inner.ty {
                 DataType::Float | DataType::Real => DataType::Float,
                 _ => DataType::Numeric {
@@ -1465,7 +1382,7 @@ fn function_return_shape(
             });
         }
         "avg" => {
-            let inner = describe_expr_in(args.first()?, schema_cols, cat)?;
+            let inner = first?;
             let ty = match inner.ty {
                 DataType::SmallInt | DataType::Int | DataType::BigInt => DataType::Numeric {
                     precision: 0,
@@ -1486,8 +1403,7 @@ fn function_return_shape(
         | "power" | "pow" | "sqrt" | "sign" => {
             // the first argument's shape: `mod(2, 3)` stays an integer, and INSERT's coercion
             // promotes where a column needs it
-            let first = args.first()?;
-            let inner = describe_expr_in(first, schema_cols, cat)?;
+            let inner = first?;
             let aggregate = matches!(lc.as_str(), "max" | "min");
             return Some(ExprShape {
                 name: "?column?".to_string(),

@@ -3,7 +3,7 @@
 use alloc::string::String;
 
 use spg_sql::ast::Expr;
-use spg_storage::{Catalog, ColumnSchema};
+use spg_storage::{Catalog, ColumnSchema, DataType};
 
 use super::{ExprShape, describe_expr_in, distances, routine_shape};
 use crate::user_operators::{binary_builtin_type, extension_spelling, prefix_function};
@@ -26,7 +26,12 @@ pub(super) fn shape(
         spg_sql::namespace::bare_of(name),
         "<+>" | "<~>" | "<%>" | "<->" | "<#>" | "<=>"
     ) {
-        return distances::over(lhs, columns, catalog);
+        let ours = distances::over(describe_expr_in(lhs, columns, catalog)?.ty);
+        return ours.then(|| ExprShape {
+            name: String::from("?column?"),
+            ty: DataType::Float,
+            nullable: true,
+        });
     }
     Some(ExprShape {
         name: String::from("?column?"),

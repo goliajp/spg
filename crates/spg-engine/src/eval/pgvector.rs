@@ -373,18 +373,19 @@ pub(crate) fn untyped_call(
 }
 
 /// The type a call to one of pgvector's functions answers.
-pub(crate) fn result_type(name: &str, args: &[Expr], cols: &[ColumnSchema]) -> Option<DataType> {
+pub(crate) fn result_type(
+    name: &str,
+    args: &crate::describe::call_args::CallArgs<'_>,
+) -> Option<DataType> {
     if !signatures::known(name) {
         return None;
     }
-    let types: Vec<Option<DataType>> = args
-        .iter()
-        .map(|a| {
-            if untyped(a) {
-                None
-            } else {
-                crate::describe::describe_expr_type(a, cols)
-            }
+    let types: Vec<Option<DataType>> = (args.exprs.iter().enumerate())
+        .map(|(i, a)| match a {
+            a if untyped(a) => None,
+            Expr::Column(_) => crate::describe::describe_expr_type(a, args.cols),
+            _ if args.cat.is_none() => args.ty(i),
+            _ => crate::describe::describe_expr_type(a, args.cols),
         })
         .collect();
     let (_, r) = signatures::resolve(name, &types).ok()?;
