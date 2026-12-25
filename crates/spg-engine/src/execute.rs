@@ -566,6 +566,7 @@ impl Engine {
         stmt: Statement,
         params: &[Value<'static>],
     ) -> Result<QueryResult, EngineError> {
+        self.ran_writing_call = false; // the last statement's
         self.execute_prepared_with_cancel(stmt, params, CancelToken::none())
     }
 
@@ -575,8 +576,7 @@ impl Engine {
         sql.and(self.clock).map(|f| f())
     }
 
-    /// 9.1.0 — close it. One place, so the three statement entry paths record the same way: the
-    /// simple-query one, the extended protocol's, and the read-only prepared-SELECT fast paths.
+    /// 9.1.0 — close it: one place, so that every statement entry path records the same way.
     fn stat_record(&mut self, sql: Option<&str>, t0: Option<i64>, row_count: u64) {
         let (Some(text), Some(t0)) = (sql, t0) else {
             return;

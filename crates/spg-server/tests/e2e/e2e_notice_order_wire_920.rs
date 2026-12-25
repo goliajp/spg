@@ -244,3 +244,42 @@ fn a_stored_table_streams_each_notice_ahead_of_its_row() {
         assert_eq!(got.matches('N').count(), 3, "{sql}: {got}");
     }
 }
+
+/// The streaming executor refuses a function that writes once it is called,
+/// and the SELECT runs again from the start: what the first run raised is
+/// not sent a second time, nor are the rows it sent.
+#[test]
+fn a_select_run_again_for_a_function_that_writes_sends_nothing_twice() {
+    let dir = unique_tmpdir();
+    let (raw, addrs) = local_spawn(&dir.join("spg.db"));
+    let _guard = common::ChildGuard(raw);
+    let mut s = open(addrs.pgwire.as_ref().unwrap());
+    for sql in [
+        "CREATE TABLE nk (a int)",
+        "CREATE TABLE nt (i int)",
+        "INSERT INTO nt VALUES (1), (2)",
+        "CREATE FUNCTION nf(i int) RETURNS int LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE NOTICE 'read %', i; RETURN i; END $$",
+        "CREATE FUNCTION nw(i int) RETURNS int LANGUAGE plpgsql \
+         AS $$ BEGIN RAISE NOTICE 'row %', i; INSERT INTO nk VALUES (i); RETURN i; END $$",
+    ] {
+        send_query(&mut s, sql);
+        kinds(&mut s);
+    }
+    let mut got = String::new();
+    for sql in [
+        "SELECT nf(1), nw(3)",
+        "SELECT CASE WHEN i = 2 THEN nw(i) ELSE 0 END FROM nt",
+        "SELECT 1",
+    ] {
+        send_parse(&mut s, "", sql);
+        send_bind_text(&mut s, "", "", &[]);
+        send_execute(&mut s, "");
+        send_sync(&mut s);
+        got.push_str(&kinds(&mut s));
+    }
+    // of the second SELECT the client gets both rows once
+    assert_eq!(got.replace('N', ""), "12DC12DDC12DC");
+    let first = got.find("12DD").unwrap();
+    assert_eq!(got[..first].matches('N').count(), 2, "{got}");
+}

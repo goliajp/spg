@@ -140,6 +140,7 @@ mod control;
 mod crash;
 mod kept_commits;
 mod legacy_wal;
+mod logged_calls;
 mod replay;
 mod replay_statement;
 mod row_changes;
@@ -1841,14 +1842,14 @@ fn sql_is_read_only(sql: &str) -> bool {
 
 /// v7.39 (round 180) — should this statement's outcome reach the WAL
 /// on the autocommit path? CommandOk carries the engine's own
-/// `modified_catalog` verdict; a `Rows` outcome persists iff the SQL
-/// is DML-shaped (RETURNING).
-fn wal_worthy(result: &QueryResult, sql: &str) -> bool {
+/// `modified_catalog` verdict; a `Rows` outcome persists iff
+/// [`logged_calls::persistable`] says so.
+fn wal_worthy(engine: &Engine, result: &QueryResult, sql: &str) -> bool {
     match result {
         QueryResult::CommandOk {
             modified_catalog, ..
         } => *modified_catalog,
-        QueryResult::Rows { .. } => sql_is_dmlish(sql),
+        QueryResult::Rows { .. } => logged_calls::rows_are_logged(engine, sql),
         _ => false,
     }
 }
@@ -3025,7 +3026,7 @@ impl Database {
         }
         // r180 — RETURNING DML answers Rows; wal_worthy recognises it
         // (the CommandOk-only gate silently dropped those records).
-        let modified = wal_worthy(&result, sql);
+        let modified = wal_worthy(&self.engine, &result, sql);
         let ticket = self.wal_after_ok(sql, modified, false)?;
         Ok((result, ticket))
     }
@@ -3128,20 +3129,16 @@ impl Database {
                 }
             }
             None => {
-                // r180 — `sql_is_read_only` head-words `with` as a
-                // read, but a writable CTE (`WITH … INSERT/…`) is a
-                // mutation: it must reach the tx buffer / autocommit
-                // record or replay silently loses it.
-                let persistable = |sql: &str| !sql_is_read_only(sql) || sql_is_dmlish(sql);
+                let persistable = logged_calls::persistable(&self.engine, canonical);
                 if let Some(buf) = &mut self.tx_wal {
-                    if persistable(canonical) {
+                    if persistable {
                         buf.push(canonical.to_string(), kind, self.session_log.payload());
                     }
                     // it committed the block, as MySQL's DDL does
                     if !self.engine.in_transaction() {
                         record = self.tx_commit_record();
                     }
-                } else if modified_catalog && persistable(canonical) {
+                } else if modified_catalog && persistable {
                     let lsn = self.commit_lsn.fetch_add(1, Ordering::SeqCst) + 1;
                     let prev_lsn = lsn.saturating_sub(1);
                     record = Some(match rows.filter(|r| !r.is_empty()) {
@@ -3466,7 +3463,7 @@ impl Database {
         let result = result.inspect_err(|_| self.forget_ended_tx())?;
         // r180 — same wal_worthy shape as execute_buffered: RETURNING
         // DML answers Rows and must still persist.
-        let modified = wal_worthy(&result, &stmt.sql);
+        let modified = wal_worthy(&self.engine, &result, &stmt.sql);
         // WAL persistence on the bind-final SQL. Build the
         // canonical Display form by re-printing the
         // placeholder-substituted statement (cheap — the AST
@@ -3478,8 +3475,7 @@ impl Database {
         let mut ticket = None;
         if self.persistence.is_some()
             && (modified
-                || (self.tx_wal.is_some()
-                    && (!sql_is_read_only(&stmt.sql) || sql_is_dmlish(&stmt.sql)))
+                || (self.tx_wal.is_some() && logged_calls::persistable(&self.engine, &stmt.sql))
                 || tx_log::control(&stmt.sql).is_some())
         {
             let mut wal_stmt = stmt.stmt.clone();

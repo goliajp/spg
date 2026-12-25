@@ -71,3 +71,4 @@ mod update_from_many_matches_920;
 mod upgrade_oids_920;
 mod vector_subscripts_920;
 mod window_range_nulls_920;
+mod writing_selects_920;

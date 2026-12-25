@@ -1,9 +1,7 @@
-use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use spg_sql::ast::Statement;
-use spg_sql::lexer::{Dialect, Token, tokenize_with_offsets};
 use spg_sql::parser::ParseError;
 use spg_storage::{ColumnSchema, Value};
 
@@ -13,6 +11,16 @@ pub type PreparedMetadata = Result<(Vec<u32>, Vec<ColumnSchema>, usize), EngineE
 pub type PreparedExecution = Result<(Statement, Option<String>), EngineError>;
 
 impl Engine {
+    /// `stmt` with `values` for its parameters, as text the log reads back in
+    /// a MySQL session; `None` when it cannot be written so.
+    #[must_use]
+    #[doc(hidden)]
+    pub fn mysql_bound_sql(stmt: &Statement, values: &[Value<'static>]) -> Option<String> {
+        let mut bound = stmt.clone();
+        crate::substitute_placeholders(&mut bound, values).ok()?;
+        Some(in_mysql_quotes(&crate::mysql_logged_text(&bound)))
+    }
+
     pub(super) fn in_mysql_binary_tx<R>(&mut self, tx: TxId, f: impl FnOnce(&mut Self) -> R) -> R {
         let _stack = crate::stack_depth::enter();
         let saved = self.current_tx.replace(tx);
@@ -66,15 +74,16 @@ impl Engine {
                 Ok(settled) => settled,
                 Err(error) => return Ok(Err(error)),
             };
+            let bound = || Self::mysql_bound_sql(&stmt, values);
             let render = match stmt {
-                Statement::Select(_) => None,
+                Statement::Select(_) if !values.is_empty() => None,
                 Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
                     if settled || !values.is_empty() =>
                 {
-                    render_bound(&stmt, values)
+                    bound()
                 }
                 _ if values.is_empty() => Some(sql.to_string()),
-                _ => render_bound(&stmt, values),
+                _ => bound(),
             };
             Ok(Ok((stmt, render)))
         })
@@ -128,37 +137,38 @@ impl Engine {
     }
 }
 
-fn render_bound(stmt: &Statement, values: &[Value<'static>]) -> Option<String> {
-    let mut bound = stmt.clone();
-    crate::substitute_placeholders(&mut bound, values).ok()?;
-    in_backticks(crate::mysql_logged_text(&bound))
-}
-
-/// `text`, which the printer wrote with `"…"` for a name, with backticks for
-/// it: the log is read back in the session's dialect, where `"…"` may be a
-/// string.
-fn in_backticks(text: String) -> Option<String> {
-    if !text.contains('"') {
-        return Some(text);
-    }
-    let printed = Dialect {
-        speaks_mysql: true,
-        ..Dialect::PG
-    };
-    let (tokens, offsets) = tokenize_with_offsets(&text, printed).ok()?;
+/// `text`, which the printer wrote for PostgreSQL, as a MySQL session's
+/// record is read back: a name stands in backticks, since `"…"` may be a
+/// string, and a backslash in a string is doubled, since it escapes there
+/// whatever the session's `sql_mode` said.
+fn in_mysql_quotes(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut done = 0;
-    for (token, at) in tokens.iter().zip(offsets) {
-        if let Token::QuotedIdent(name) = token
-            && text[at..].starts_with('"')
-        {
-            out.push_str(&text[done..at]);
-            out.push_str(&format!("`{}`", name.replace('`', "``")));
-            done = at + 2 + name.replace('"', "\"\"").len();
+    let mut chars = text.chars().peekable();
+    let mut quote = None;
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                out.push(if c == '"' { '`' } else { c });
+            }
+            (Some(q), _) if c == q => {
+                let doubled = chars.next_if_eq(&q).is_some();
+                match (q, doubled) {
+                    ('"', true) => out.push('"'),
+                    ('"', false) => out.push('`'),
+                    (_, true) => out.push_str("''"),
+                    (_, false) => out.push('\''),
+                }
+                if !doubled {
+                    quote = None;
+                }
+            }
+            (Some('"'), '`') => out.push_str("``"),
+            (Some('\''), '\\') => out.push_str("\\\\"),
+            _ => out.push(c),
         }
     }
-    out.push_str(&text[done..]);
-    Some(out)
+    out
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ pub(super) fn log(
                 modified_catalog: true,
             });
             // the statement may have opened the next transaction by now
-            let ended = (false, crate::TxEdge::Closes, true);
+            let ended = (false, crate::TxEdge::Closes, true, true);
             log_statement(state, engine, "COMMIT", &done, conn_state, ended)
         }
     }

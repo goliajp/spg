@@ -145,3 +145,12 @@ fn binary_integer_condition_keeps_the_parameter_until_binding() {
         );
     }
 }
+
+#[test]
+fn a_logged_text_reads_back_in_a_mysql_session() {
+    let text = "SELECT f('it''s \"q\" \\ `b`', '\\''') AS \"a \"\"b\"\" `c`\", \"d\" FROM t";
+    assert_eq!(
+        super::in_mysql_quotes(text),
+        "SELECT f('it''s \"q\" \\\\ `b`', '\\\\''') AS `a \"b\" ``c```, `d` FROM t"
+    );
+}

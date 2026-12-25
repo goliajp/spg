@@ -382,6 +382,41 @@ the current build; this file is a release-organized view.
 - A unique index whose first column is a MySQL case-insensitive column and
   that has an expression, `(s, lower(t))`, refuses a second `'Foo'` from a
   PostgreSQL session. SPG 9.1.0 took it.
+- A SELECT that writes and is sent with bind parameters keeps what it wrote
+  after a crash: a `WITH` query that holds an `INSERT`, `UPDATE`, `DELETE`
+  or `MERGE`, and a call of `nextval`, `setval`, `lo_create` or a function
+  that writes. The log held the statement with `$1` in place of the value,
+  so the next start set it aside, along with everything else its
+  transaction wrote. The MySQL protocol's prepared statements did the same.
+  In SPG 9.1.0 the writes of such a `WITH` query and the numbers drawn by
+  `nextval` and `setval` are gone after a crash too.
+  In a database embedded in a program, a SELECT that calls `nextval`,
+  `setval` or a function that writes, bound or not, was not logged at all.
+  `execute` and `execute_prepared` log it now. The `query` methods
+  (`query`, `query_typed`, `query_with_columns`, `query_prepared`,
+  `query_prepared_with_columns`) still do not log what such a SELECT writes.
+  A call of `nextval`, `setval` or `lo_create` can still be lost after a
+  crash, in the server and embedded, when it is written with a space, as
+  `nextval ('s')`, or with quotes, as `"nextval"('s')`. So can a sequence
+  call made inside a function that does nothing else that writes.
+- A prepared SELECT without parameters runs when it holds a `WITH` query
+  that writes or calls a function that writes, as `SELECT f(13)`, and
+  `SELECT … FOR UPDATE` locks its rows, as in a plain query. The first two
+  were refused outside a transaction block; the last took no row lock and
+  did not wait for one. The first and the last were so in SPG 9.1.0.
+- `SELECT … FOR UPDATE` and its kin lock their rows outside a transaction
+  block however the clause is spaced. With a line break ahead of `FOR`, or
+  two spaces in the clause, the rows were answered and not locked. SPG 9.1.0
+  has it.
+- A string bound to a prepared `INSERT`, `UPDATE` or `DELETE` over the MySQL
+  protocol keeps its backslashes after a crash. The log held it as PostgreSQL
+  writes it, so where the statement itself was logged, as in a block that ran
+  DDL, the next start read `\n` as a line break. SPG 9.1.0 has it, outside a
+  block too.
+- An account of the `readonly` role writes nothing through a prepared
+  SELECT over the PostgreSQL protocol: one that writes, locks rows or calls
+  a function such as `set_config` is refused, as in a plain query. SPG 9.1.0
+  did not check every such statement.
 - In a MySQL session `CREATE INDEX IF NOT EXISTS` skips a name `SHOW INDEX`
   lists for the table, in any letter case, and leaves MariaDB's note 1061;
   it answered error 1061. SPG 9.1.0 skipped only an index stored under

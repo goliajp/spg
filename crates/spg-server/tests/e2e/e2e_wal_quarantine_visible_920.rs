@@ -116,7 +116,7 @@ pub(crate) fn start_logged(
     }
 }
 
-fn startup_line(log: &Path) -> String {
+pub(crate) fn startup_line(log: &Path) -> String {
     let text = std::fs::read_to_string(log).unwrap();
     let lines: Vec<&str> = text
         .lines()

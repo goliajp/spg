@@ -32,6 +32,7 @@
 
 mod binary_date;
 mod binary_time;
+mod bound_log;
 mod column_meta;
 mod diagnostics;
 use binary_time::encode_binary_time;
@@ -1966,7 +1967,8 @@ fn handle_com_stmt_execute(
                     );
                 }
             };
-            let is_select = matches!(&stmt, spg_sql::ast::Statement::Select(_));
+            // a SELECT with values, written out only when it is logged
+            let unrendered = render.is_none().then(|| stmt.clone());
             // See the COM_QUERY path: the insert id is read under the guard that ran the statement.
             // 9.1.0 — with the PREPARE's own text, so the statement
             // reaches `spg_stat_query` and the slow-query log the way a simple-query one does.
@@ -1983,26 +1985,12 @@ fn handle_com_stmt_execute(
             let insert_id = engine.statement_insert_id();
             let diagnostics = StatementDiagnostics::capture(&engine, &r);
             *autocommit = engine.mysql_autocommit();
-            // 9.2.0 — logged under the guard it ran under; see `log_wire_statement`. A write whose
-            // bind-final text could not be rendered used to run and go unlogged; it is an error now.
-            let logged = match &render {
-                _ if matches!(r, Err(spg_engine::EngineError::LockWouldBlock)) => {
-                    crate::pgwire::implicit_commit::log_now(state, &mut engine, conn_state)
-                }
-                Some(text) => {
-                    crate::pgwire::log_wire_statement(state, &mut engine, text, &r, conn_state)
-                }
-                None if is_select => crate::pgwire::log_wire_statement(
-                    state,
-                    &mut engine,
-                    &entry_sql,
-                    &r,
-                    conn_state,
-                ),
-                None => Err(std::io::Error::other(
-                    "the statement could not be rendered for the write-ahead log",
-                )),
-            };
+            let logged = bound_log::log_executed(
+                (state, &mut engine, conn_state),
+                (&entry_sql, render, unrendered),
+                &params,
+                &r,
+            );
             (r, insert_id, logged, diagnostics)
         };
         if matches!(attempt.0, Err(spg_engine::EngineError::LockWouldBlock)) && attempt.2.is_ok() {

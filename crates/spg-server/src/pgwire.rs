@@ -42,6 +42,7 @@ mod range_binary;
 mod resume;
 mod rule_rows;
 mod script;
+mod select_road;
 mod split;
 mod statement_names;
 mod statement_position;
@@ -52,7 +53,7 @@ mod zero_dates;
 use binary_datetime::{days_out, micros_out};
 use bind_error::BindError;
 use logging::log_statement;
-pub(crate) use logging::log_wire_statement;
+pub(crate) use logging::{log_bound_statement, log_wire_statement};
 use missing::parse_error_position;
 use notices::{drain_notices, send_notice, send_row_notices};
 use parse_cached::{parse_cached, recheck_names, reread_by_path};
@@ -415,10 +416,7 @@ fn handle_pg_simple_query(
             // `FOR UPDATE` was silently ignored in autocommit — where a queue worker runs it. Three
             // layers routed around the lock table (streaming, `is_read`, dispatch ordering); this
             // is the outermost.
-            let wants_locks = ci_contains(b, b" for update")
-                || ci_contains(b, b" for share")
-                || ci_contains(b, b" for no key update")
-                || ci_contains(b, b" for key share");
+            let wants_locks = select_road::wants_row_locks(sql);
             // v7.38.19 — `SELECT … INTO t` CREATES A TABLE. It is the third member of the family
             // this guard already knows: a statement that starts with `SELECT` and is not a read.
             // `FOR UPDATE` and `nextval` are the other two, and each was found the same way -- by
@@ -2186,17 +2184,16 @@ fn execute_and_log(
     (result, logged)
 }
 
-/// [`log_wire_statement`] for an extended-protocol Execute, under the
-/// guard it ran under. A write is logged as its bind-final SQL
-/// (placeholders substituted — the same walk the execution just ran, so
-/// replay reproduces the effect); anything else only needs the Parse
-/// text, whose first word is all the transaction bookkeeping reads.
+/// [`log_bound_statement`] for an extended-protocol Execute, under the
+/// guard it ran under: the values are written in by the same walk the
+/// execution just ran.
 fn log_prepared(
     state: &ServerState,
     engine: &mut spg_engine::Engine,
     result: &Result<QueryResult, EngineError>,
     stmt: &PreparedStmt,
     params: &[spg_storage::Value<'static>],
+    writes: bool,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<Logged> {
     if matches!(
@@ -2207,16 +2204,14 @@ fn log_prepared(
         crate::wal::log_failed_counters(state, engine, moved)?;
         return implicit_commit::log_now(state, engine, conn_state);
     }
-    let wrote = result.is_ok() && !matches!(stmt.ast, spg_sql::ast::Statement::Select(_));
-    // 9.2.0 (S1) — a statement of a transaction logged as its rows writes
-    // no record, so its bind-final text is not rendered.
-    let as_rows = engine.tx_row_redo(conn_state.tx_id) || engine.row_changes_pending();
-    if wrote && !params.is_empty() && !as_rows {
-        let text = bound_text(stmt.ast.clone(), params, &stmt.bind_oids)
-            .map_err(|e| std::io::Error::other(format!("bind-final render failed: {e}")))?;
-        return log_wire_statement(state, engine, &text, result, conn_state);
+    if params.is_empty() {
+        return logging::log_ran(state, engine, &stmt.sql, result, writes, conn_state);
     }
-    log_wire_statement(state, engine, &stmt.sql, result, conn_state)
+    let bound = || {
+        bound_text(stmt.ast.clone(), params, &stmt.bind_oids)
+            .map_err(|e| std::io::Error::other(format!("bind-final render failed: {e}")))
+    };
+    log_bound_statement(state, engine, &stmt.sql, bound, result, conn_state)
 }
 
 /// Finish what logging a statement left to do, with the engine guard
@@ -2293,10 +2288,7 @@ fn execute_with_role(
             // this it went to the read-only executor, the locking
             // pre-pass never ran, and `FOR UPDATE` was silently ignored
             // in autocommit — which is exactly where a queue worker runs it.
-            || ci_contains(b, b" for update")
-            || ci_contains(b, b" for share")
-            || ci_contains(b, b" for no key update")
-            || ci_contains(b, b" for key share")
+            || select_road::wants_row_locks(sql)
             // `SELECT … INTO t` creates a table; only from `SELECT`, and
             // only as a whole word (`SELECT into_col FROM t` is a read)
             || (lower_first == "select" && contains_word_into(b))
@@ -4068,7 +4060,6 @@ fn handle_execute(
     let cancel = statement_cancel(settings, &conn_state.cancel_flag);
     // the AST is reused from Parse: no re-parse, and no canned-response check (the engine
     // itself answers a prepared `SELECT version()`)
-    let needs_write = !matches!(&stmt.ast, spg_sql::ast::Statement::Select(_));
     // streaming SELECT path for SELECT prepared statements with no bound parameters. Skips the
     // intermediate `Vec<Row>` and emits DataRow frames straight into `stream` as the engine
     // produces each surviving row. For streamable shapes (joined non-aggregate projection) the
@@ -4086,6 +4077,10 @@ fn handle_execute(
             )),
         };
     }
+    let says_it_writes = select_road::says_it_writes(stmt);
+    if matches!(role, Role::ReadOnly) && says_it_writes {
+        return Err(proto("permission denied: readonly role".to_string()));
+    }
     let cached_row_desc = stmt.row_desc_body.clone();
     let wants_binary = portal.result_formats.iter().any(|&f| f == 1);
     // r1058 — same gate as the simple path (pgwire.rs `!conn_in_tx`,
@@ -4096,36 +4091,25 @@ fn handle_execute(
     // server_extended leg measured read-your-own-writes returning
     // zero rows while the simple leg returned them. The fall-through
     // branch binds to the connection's slot (round 443).
+    let mut writes = false;
     let ext_conn_in_tx = crate::handles::local(state).is_ok_and(|e| e.is_tx_open(conn_state.tx_id));
-    // r1058 — same outermost routing as the simple path: a SELECT
-    // carrying a state-mutating call (nextval / advisory locks / …)
-    // must not take the streaming lane, whose executor never runs
-    // the `&mut` pre-resolve pass ("requires a sequence resolver"
-    // over the extended protocol, caught by the perm-runner). One
-    // needle list serves both protocols.
-    let ext_mutating_call = stmt.mutating_call;
     if let (spg_sql::ast::Statement::Select(s), true, 0, false, false) = (
         &stmt.ast,
         portal.params.is_empty(),
         max_rows,
         wants_binary,
-        // 9.2.0 — nor one that reads the clock: see `reads_clock`.
-        ext_conn_in_tx || ext_mutating_call || stmt.reads_clock,
+        // the streaming executor only reads; nor does it take a statement
+        // that reads the clock: see `reads_clock`
+        ext_conn_in_tx || says_it_writes || stmt.reads_clock,
     ) {
-        if matches!(role, Role::ReadOnly) {
-            // SELECT is always read-allowed; the role check stays
-            // here for symmetry with the non-streaming branch's
-            // `needs_write` arm.
-            let _ = needs_write;
-        }
         // v7.37.42-arena Phase 3 — per-Execute arena for cell
         // text-format fallback payloads in the extended-protocol
         // streaming path.
         let ext_arena = bumpalo::Bump::new();
-        // 9.2.0 — next to other connections first; a SELECT that calls a
-        // function writing the committed database is sent back before it
-        // emits anything and runs again alone.
-        let mut alone = false;
+        // next to other connections first; one that calls a function of the
+        // catalog is sent back before it emits anything and runs again alone
+        let (mut alone, mut again) = (false, false);
+        let sent = stream.len();
         let lock_deadline = lock_wait_deadline(settings);
         let stream_emit_result = loop {
             let mut eng = if alone {
@@ -4193,19 +4177,26 @@ fn handle_execute(
                 }
                 continue;
             }
+            // a function it calls writes: it runs below, from the start
+            again = matches!(&r, Err(e) if select_road::runs_again(e, stream.len() > sent));
+            if again {
+                eng.discard_eval_notices();
+                writes = matches!(&r, Err(e) if select_road::wrote(e, stmt));
+            }
             break r;
         };
-        let row_count = match stream_emit_result {
-            Ok(n) => n,
+        match stream_emit_result {
+            Err(_) if again => stream.truncate(sent),
+            Ok(n) => {
+                return send_command_complete(stream, &format!("SELECT {n}"))
+                    .map_err(|e| proto(e.to_string()));
+            }
             Err(e) => {
                 // what a row raised before the error goes ahead of it
                 drain_notices(state, stream).map_err(|e| proto(e.to_string()))?;
                 return Err(refusal(&e, conn_state, stmt, &portal.params));
             }
-        };
-        send_command_complete(stream, &format!("SELECT {row_count}"))
-            .map_err(|e| proto(e.to_string()))?;
-        return Ok(());
+        }
     }
     // r178 — plain autocommit DML (no RETURNING) goes through the
     // commit barrier: the leader executes the bind-final SQL and the
@@ -4229,9 +4220,6 @@ fn handle_execute(
         > 0;
     let (result, logged) = if *tx_state == b'I' && state.wal.is_some() && plain_dml && !timeout_set
     {
-        if matches!(role, Role::ReadOnly) {
-            return Err(proto("permission denied: readonly role".to_string()));
-        }
         // r198 — a parameterless statement's bind-final SQL IS the
         // Parse text; skip the AST deep-clone + re-render (~2 ms on
         // a 1000-row VALUES batch).
@@ -4285,10 +4273,6 @@ fn handle_execute(
             settings,
         )
     } else {
-        // Role gate — same shape as `execute_with_role`.
-        if needs_write && matches!(role, Role::ReadOnly) {
-            return Err(proto("permission denied: readonly role".to_string()));
-        }
         // 9.2.0 — a statement of an open transaction first runs next to
         // other connections' (a read section); the engine sends back, before
         // it does anything, one that writes the committed database, and it
@@ -4337,17 +4321,23 @@ fn handle_execute(
                     })
                     .is_ok();
             let params: &[spg_storage::Value<'static>] = if typed { &[] } else { &portal.params };
-            let r = eng.execute_prepared_in_as(
+            let mut r = eng.execute_prepared_in_as(
                 if typed { ast } else { stmt.ast.clone() },
                 params,
                 conn_state.tx_id,
                 cancel,
                 Some(stmt.sql.as_str()),
             );
+            if matches!(role, Role::ReadOnly) && matches!(r, Err(EngineError::NeedsWriteSection)) {
+                r = select_road::read_only(&eng, stmt, &portal.params, cancel);
+            }
             if crate::handles::Section::retry(&r).is_some() {
                 return Ok((r, Ok(Logged::default())));
             }
-            let logged = log_prepared(state, &mut eng, &r, stmt, &portal.params, conn_state);
+            let logged = {
+                let p = &portal.params;
+                log_prepared(state, &mut eng, &r, stmt, p, writes, conn_state)
+            };
             Ok((r, logged))
         };
         let (mut result, mut logged) = run(&section)?;

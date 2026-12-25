@@ -39,12 +39,25 @@ pub(crate) fn log_wire_statement(
     result: &Result<QueryResult, EngineError>,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<Logged> {
+    log_ran(state, engine, sql, result, false, conn_state)
+}
+
+/// [`log_wire_statement`] for a statement known to have `writes`, whatever
+/// its text and its answer say.
+pub(super) fn log_ran(
+    state: &ServerState,
+    engine: &mut spg_engine::Engine,
+    sql: &str,
+    result: &Result<QueryResult, EngineError>,
+    writes: bool,
+    conn_state: &crate::ConnState,
+) -> std::io::Result<Logged> {
     let start = engine
         .implicit_dependencies_pending()
         .then(crate::wal::wal_lsn_position);
     let records = (|| {
         let first = implicit_commit::log(state, engine, conn_state)?;
-        let mut logged = log_own_records(state, engine, sql, result, conn_state)?;
+        let mut logged = log_own_records(state, engine, sql, result, writes, conn_state)?;
         logged.flush_to = logged.flush_to.max(first.flush_to);
         Ok(logged)
     })();
@@ -77,6 +90,7 @@ fn log_own_records(
     engine: &mut spg_engine::Engine,
     sql: &str,
     result: &Result<QueryResult, EngineError>,
+    writes: bool,
     conn_state: &crate::ConnState,
 ) -> std::io::Result<Logged> {
     let moved = engine.take_counters_moved();
@@ -119,21 +133,61 @@ fn log_own_records(
         sql,
         result,
         conn_state,
-        (moved, edge, prepared),
+        (moved, edge, prepared, writes),
     );
     settle_prepared_commit(engine, logged.is_ok());
     logged
 }
 
+/// Whether the log keeps statement `sql`, which just answered `result`.
+pub(crate) fn is_logged(
+    engine: &spg_engine::Engine,
+    sql: &str,
+    result: &Result<QueryResult, EngineError>,
+) -> bool {
+    match result {
+        // rows answered by a DML-shaped text (`INSERT … RETURNING`), by a
+        // call whose effect has to survive a crash (`nextval`, `set_config`,
+        // the large objects) or by a statement that called a function that
+        // writes persist as any write
+        Ok(QueryResult::Rows { .. }) => {
+            crate::rows_are_logged(sql) || engine.statement_ran_writing_call()
+        }
+        Ok(_) => true,
+        // a DO or CALL that failed after a COMMIT keeps what it committed
+        Err(_) => engine.routine_commits_kept().is_some(),
+    }
+}
+
+/// [`log_wire_statement`] for a statement that ran with values bound to its
+/// parameters. A record is read back without them, so what is logged
+/// carries them: `bound` writes it, and is not asked for a statement the
+/// log does not keep or keeps as its rows.
+pub(crate) fn log_bound_statement(
+    state: &ServerState,
+    engine: &mut spg_engine::Engine,
+    sql: &str,
+    bound: impl FnOnce() -> std::io::Result<String>,
+    result: &Result<QueryResult, EngineError>,
+    conn_state: &crate::ConnState,
+) -> std::io::Result<Logged> {
+    let as_rows = engine.tx_row_redo(conn_state.tx_id) || engine.row_changes_pending();
+    if as_rows || !is_logged(engine, sql, result) {
+        return log_wire_statement(state, engine, sql, result, conn_state);
+    }
+    log_wire_statement(state, engine, &bound()?, result, conn_state)
+}
+
 /// The record of statement `sql` that `log_wire_statement` writes after
-/// the rows; `prepared`, a split COMMIT whose transaction ends after it.
+/// the rows; `prepared`, a split COMMIT whose transaction ends after it;
+/// `writes`, see [`log_ran`].
 pub(super) fn log_statement(
     state: &ServerState,
     engine: &mut spg_engine::Engine,
     sql: &str,
     result: &Result<QueryResult, EngineError>,
     conn_state: &crate::ConnState,
-    (moved, edge, prepared): (bool, crate::TxEdge, bool),
+    (moved, edge, prepared, writes): (bool, crate::TxEdge, bool, bool),
 ) -> std::io::Result<Logged> {
     use std::sync::atomic::Ordering::Relaxed;
     let tx_id = conn_state.tx_id;
@@ -156,26 +210,18 @@ pub(super) fn log_statement(
             flush_deferred_begin(state, engine, conn_state)?;
         }
     }
-    // rows answered by a DML-shaped text (`INSERT … RETURNING`), or by a
-    // statement that called a function that writes, persist as any write
+    let kept = is_logged(engine, sql, result) || (writes && result.is_ok());
+    if !kept {
+        if result.is_err() {
+            crate::wal::log_failed_counters(state, engine, moved)?;
+        }
+        return Ok(Logged::default());
+    }
     let modified_catalog = match result {
         Ok(QueryResult::CommandOk {
             modified_catalog, ..
         }) => *modified_catalog,
-        // and a call whose effect has to survive a crash (`nextval`,
-        // `set_config`, the large objects; `spg_engine::LOGGED_CALL_NEEDLES`)
-        Ok(QueryResult::Rows { .. })
-            if crate::rows_are_logged(sql) || engine.statement_ran_writing_call() =>
-        {
-            true
-        }
-        // a DO or CALL that failed after a COMMIT keeps what it committed
-        Err(_) if engine.routine_commits_kept().is_some() => true,
-        Err(_) => {
-            crate::wal::log_failed_counters(state, engine, moved)?;
-            return Ok(Logged::default());
-        }
-        _ => return Ok(Logged::default()), // a read
+        _ => true,
     };
     // 9.2.0 — CREATE / ALTER / DROP SUBSCRIPTION start and stop a worker,
     // and only the native protocol ever asked for that: over this wire (and
