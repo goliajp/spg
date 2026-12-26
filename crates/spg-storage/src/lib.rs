@@ -105,6 +105,7 @@ mod sequence;
 mod sequences;
 pub mod shadowing;
 mod shaped;
+mod shared_counters;
 pub mod signature;
 mod statistics_ext;
 mod tail_sections;
@@ -5241,12 +5242,8 @@ pub struct Catalog {
     /// neighbour's ALTER SEQUENCE. Cleared by `clear_dirty_tables`
     /// (one window, both records).
     dirty_nontable: CowMeta<alloc::collections::BTreeSet<(NonTableKind, String)>>,
-    /// v7.37.15 (Phase C.1) — monotonic allocator for stable
-    /// [`RelId`](row_header::RelId)s. Pre-incremented on each
-    /// `create_table` so real ids start at 1 (0 is `UNASSIGNED`);
-    /// never reused even after `DROP TABLE`, so a stale lock / redo
-    /// reference is detectable. Process-local: a load numbers them again.
-    next_rel_id: u64,
+    /// Shared by every clone of this catalog; never serialised.
+    counters: Arc<shared_counters::Counters>,
     older_position_called: older_position::Seen,
     /// v5.1: in-memory cold-tier segments. Side-loaded via
     /// [`Catalog::load_segment_bytes`] — they live outside the
@@ -5855,7 +5852,7 @@ impl Catalog {
             follows_thread_names: false,
             dirty_tables: CowMeta::inline(alloc::collections::BTreeSet::new()),
             dirty_nontable: CowMeta::inline(alloc::collections::BTreeSet::new()),
-            next_rel_id: 0,
+            counters: Arc::default(),
             older_position_called: older_position::Seen::default(),
             cold_segments: Vec::new(),
             functions: CowMeta::inline(BTreeMap::new()),
@@ -10577,7 +10574,7 @@ impl Catalog {
                 }
             }
         }
-        cat.next_rel_id = cat.tables.len() as u64;
+        cat.counters.raise_rel(cat.tables.len() as u64);
         // v7.12.4 — catalog-wide function + trigger appendix.
         // FILE_VERSION 22+ only; v21 and earlier catalogs stop
         // after the last table.

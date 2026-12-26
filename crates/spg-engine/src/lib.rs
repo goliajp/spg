@@ -2160,7 +2160,7 @@ impl Engine {
     pub fn install_snapshot(&mut self, buf: &[u8]) -> Result<(), EngineError> {
         let mut fresh = Self::restore_envelope(buf)?;
         let restored = &mut *fresh.world;
-        self.world.catalog = core::mem::take(&mut restored.catalog);
+        (self.world.catalog).install(core::mem::take(&mut restored.catalog));
         self.world.users = core::mem::take(&mut restored.users);
         self.world.subscriptions = core::mem::take(&mut restored.subscriptions);
         self.world.statistics = core::mem::take(&mut restored.statistics);

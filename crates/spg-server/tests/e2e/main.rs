@@ -1310,6 +1310,7 @@ mod e2e_sum_avg_position_920;
 mod e2e_superuser_only_settings_920;
 mod e2e_system_columns_in_joins_920;
 mod e2e_table_locks_920;
+mod e2e_table_locks_of_blocks_920;
 #[allow(
     clippy::cast_lossless,
     clippy::cast_possible_truncation,

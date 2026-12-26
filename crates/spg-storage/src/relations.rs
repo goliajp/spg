@@ -5,9 +5,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 
-use crate::{
-    Catalog, NonTableKind, OidClass, StorageError, Table, TableSchema, ViewDef, row_header,
-};
+use crate::{Catalog, NonTableKind, OidClass, StorageError, Table, TableSchema, ViewDef};
 
 impl Catalog {
     pub fn create_table(&mut self, mut schema: TableSchema) -> Result<(), StorageError> {
@@ -40,8 +38,7 @@ impl Catalog {
             self.dirty_tables.make_mut().insert(name.clone());
         }
         // a RelId never reused, from 1 (0 is unassigned)
-        self.next_rel_id += 1;
-        let rid = row_header::RelId(self.next_rel_id);
+        let rid = self.counters.next_rel();
         Arc::make_mut(&mut self.tables[idx]).set_rel_id(rid);
         if transient {
             self.assign_transient_oid(OidClass::Table, &name);

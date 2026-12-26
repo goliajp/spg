@@ -360,8 +360,8 @@ impl RowId {
 /// 3. a **replication relation mapping** — Epic R maps a change to
 ///    its relation by a stable id, not a shifting slot.
 ///
-/// `RelId` is per-catalog, monotonic, and **never reused** even after
-/// the table is dropped, so a stale lock / redo reference is
+/// `RelId` is monotonic over a catalog and all its clones, and **never
+/// reused** even after the table is dropped, so a stale lock / redo reference is
 /// detectable rather than silently aliasing a table that reused the
 /// slot. It pairs with [`RowId`] to form the `(RelId, RowId)` tuple
 /// identity Phase C.4's lock table needs.

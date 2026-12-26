@@ -564,6 +564,13 @@ the current build; this file is a release-organized view.
 - A value stored by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` that
   cannot be applied when a PostgreSQL client connects gives it a warning, as
   in PostgreSQL 18.6; it was left out in silence.
+- A table made in a transaction block and a table another session made
+  meanwhile no longer share their locks. After both sessions had committed,
+  `LOCK TABLE` on one of them held up every statement on the other until the
+  transaction ended, and an `UPDATE` of a row in one held up the `UPDATE` of a
+  row in the other. They now wait only for locks on their own table, as in
+  PostgreSQL 18.6. No release had the first; it came with this release's
+  table locks.
 - A transaction block that ran DDL no longer undoes what other sessions
   commit meanwhile to tables it did not touch. This happened to a table named
   in a `CREATE TABLE IF NOT EXISTS` that the block skipped because the table

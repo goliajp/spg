@@ -8,6 +8,7 @@ use crate::{Engine, EngineError, QueryResult, TxId};
 
 mod cursors;
 mod frame;
+mod numbers;
 
 const REPEATABLE_READ: &str = "ISOLATION LEVEL REPEATABLE READ";
 

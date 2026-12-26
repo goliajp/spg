@@ -10,7 +10,7 @@ impl Engine {
     /// CREATE TABLE, then the names and sequences of the table it made. A table `IF NOT EXISTS`
     /// found is not written, not even with the names it has: a transaction's copy of a table it
     /// wrote is what its COMMIT installs, over the rows others committed to it. The two are told
-    /// apart by the key in the catalog: a table made elsewhere can have the new one's `rel_id`.
+    /// apart by the key in the catalog.
     pub(crate) fn run_create_table(
         &mut self,
         mut stmt: CreateTableStatement,
