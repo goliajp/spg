@@ -93,7 +93,7 @@ impl Engine {
     /// refuse is left as written, and refused when it runs.
     pub(crate) fn drop_unread(&self, stmt: &mut Statement) {
         if self.refuse_nested_types(stmt).is_ok() {
-            super::simplify(self.active_catalog(), stmt);
+            super::simplify(self.active_catalog(), stmt, self.sess().speaks_mysql);
         }
     }
 

@@ -8,60 +8,90 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Cte, CteBody};
+use spg_storage::shadowing::MadeIn;
 
+use super::statement_names::written;
+use super::with_scope::free_names;
 use crate::transition_tables::HeldRows;
 use crate::{Engine, EngineError, QueryResult};
 
-/// The names `body` reads.
-fn reads_of(body: &CteBody) -> BTreeSet<String> {
-    let mut into = BTreeSet::new();
+/// The WITH list of a query that writes.
+fn own_list(body: &mut CteBody) -> Option<&mut Vec<Cte>> {
     match body {
-        CteBody::Select(s) => crate::acl::collect_read_tables(s, &mut into),
-        CteBody::Insert(i) => super::collect_insert_reads(i, &mut into),
-        CteBody::Update(u) => super::collect_update_reads(u, &mut into),
-        CteBody::Delete(d) => super::collect_delete_reads(d, &mut into),
-        CteBody::Merge(m) => super::collect_merge_reads(m, &mut into),
+        CteBody::Select(_) => None,
+        CteBody::Insert(s) => Some(&mut s.ctes),
+        CteBody::Update(s) => Some(&mut s.ctes),
+        CteBody::Delete(s) => Some(&mut s.ctes),
+        CteBody::Merge(s) => Some(&mut s.ctes),
     }
-    into
+}
+
+/// The names a query's body reads, its siblings' as they are renamed to. What
+/// nothing reads of the WITH list of one that writes does not run.
+fn reads_of(cte: &mut Cte) -> BTreeSet<String> {
+    let mut read = BTreeSet::new();
+    if own_list(&mut cte.body).is_none_or(|own| own.is_empty()) {
+        free_names(&mut cte.body, false, &mut read);
+        return read;
+    }
+    let mut body = cte.body.clone();
+    let mut own = own_list(&mut body).map(core::mem::take).unwrap_or_default();
+    free_names(&mut body, false, &mut read);
+    let run = reached_from(&mut own, core::mem::take(&mut read));
+    own.retain(|c| run.contains(&c.name));
+    if let Some(list) = own_list(&mut body) {
+        *list = own;
+    }
+    free_names(&mut body, false, &mut read);
+    read
+}
+
+/// Whether a query of a RECURSIVE list does read itself; one that does not
+/// runs as any other.
+pub(super) fn reads_itself(cte: &Cte) -> bool {
+    reads_of(&mut cte.clone()).contains(&cte.name)
 }
 
 /// The CTEs of `ctes` that `from` read, through each other too.
-fn reached_from(ctes: &[Cte], from: BTreeSet<String>) -> BTreeSet<String> {
-    let is_cte = |r: &String| ctes.iter().any(|c| c.name.eq_ignore_ascii_case(r));
-    let mut reached: BTreeSet<String> = from.into_iter().filter(is_cte).collect();
-    loop {
-        let has = |n: &String| reached.iter().any(|r| r.eq_ignore_ascii_case(n));
-        let more: Vec<String> = (ctes.iter())
-            .filter(|c| has(&c.name))
-            .flat_map(|c| reads_of(&c.body))
-            .filter(|r| is_cte(r) && !has(r))
-            .collect();
-        if more.is_empty() {
-            return reached;
-        }
-        reached.extend(more);
+fn reached_from(ctes: &mut [Cte], from: BTreeSet<String>) -> BTreeSet<String> {
+    let mut reached = from;
+    let mut unvisited: Vec<usize> = (0..ctes.len())
+        .filter(|i| reached.contains(&ctes[*i].name))
+        .collect();
+    // no query is left for one to read
+    if unvisited.len() == ctes.len() {
+        return reached;
     }
+    while let Some(i) = unvisited.pop() {
+        let read = reads_of(&mut ctes[i]);
+        for (i, c) in ctes.iter().enumerate() {
+            if read.contains(&c.name) && reached.insert(c.name.clone()) {
+                unvisited.push(i);
+            }
+        }
+    }
+    reached
 }
 
-/// `ctes` as those that run before the statement, reading `reads`, and
+/// `ctes`, renamed, as those that run before the statement, reading `reads`, and
 /// those after it: the data-modifying ones nothing reads, with what they
 /// read. A query nothing reads does not run at all.
-pub(super) fn split(ctes: &[Cte], reads: &BTreeSet<String>) -> (Vec<Cte>, Vec<Cte>) {
+fn split(mut ctes: Vec<Cte>, reads: BTreeSet<String>) -> (Vec<Cte>, Vec<Cte>) {
     // a release before 9.2.0 ran each before the statement
     if crate::replay_mode::older_release() {
-        return (ctes.to_vec(), Vec::new());
+        return (ctes, Vec::new());
     }
-    let now = reached_from(ctes, reads.clone());
-    let has = |set: &BTreeSet<String>, c: &Cte| set.iter().any(|n| n.eq_ignore_ascii_case(&c.name));
+    let now = reached_from(&mut ctes, reads);
+    let has = |set: &BTreeSet<String>, c: &Cte| set.contains(&c.name);
     let unread: BTreeSet<String> = (ctes.iter())
         .filter(|c| c.body.is_modifying() && !has(&now, c))
         .map(|c| c.name.clone())
         .collect();
     // what runs before stays installed for what runs after
-    let mut later = reached_from(ctes, unread);
-    later.retain(|n| !now.iter().any(|r| r.eq_ignore_ascii_case(n)));
-    let pick = |set: &BTreeSet<String>| ctes.iter().filter(|c| has(set, c)).cloned().collect();
-    (pick(&now), pick(&later))
+    let mut later = reached_from(&mut ctes, unread);
+    later.retain(|n| !now.contains(n));
+    ctes.retain(|c| has(&now, c) || has(&later, c));
+    ctes.into_iter().partition(|c| has(&now, c))
 }
 
 impl Engine {
@@ -69,8 +99,8 @@ impl Engine {
     /// statement's start when a WITH query writes.
     pub(super) fn run_with_cte_temps<T>(
         &mut self,
-        ctes: &[spg_sql::ast::Cte],
-        reads: &alloc::collections::BTreeSet<String>,
+        ctes: Vec<Cte>,
+        reads: BTreeSet<String>,
         body: impl FnOnce(&mut Engine) -> Result<T, EngineError>,
     ) -> Result<T, EngineError> {
         let modifying = ctes.iter().any(|c| c.body.is_modifying());
@@ -123,7 +153,7 @@ impl Engine {
                 self.drop_cte_temps(&installed);
                 return Err(EngineError::Unsupported(alloc::format!(
                     "CTE name {:?} shadows an existing table; rename the CTE",
-                    cte.name
+                    written(&cte.name)
                 )));
             }
             let held = HeldRows::of(self.active_catalog(), cte);
@@ -143,7 +173,7 @@ impl Engine {
                     self.drop_cte_temps(&installed);
                     return Err(EngineError::Unsupported(alloc::format!(
                         "CTE {:?} column list has {} names but body returns {} columns",
-                        cte.name,
+                        written(&cte.name),
                         cte.column_overrides.len(),
                         columns.len()
                     )));
@@ -153,7 +183,8 @@ impl Engine {
                 }
             }
             let schema = spg_storage::TableSchema::new(cte.name.clone(), columns);
-            if let Err(e) = self.active_catalog_mut().create_statement_table(schema) {
+            let cat = self.active_catalog_mut();
+            if let Err(e) = cat.create_statement_table(schema, MadeIn::Written) {
                 self.drop_cte_temps(&installed);
                 return Err(EngineError::Storage(e));
             }

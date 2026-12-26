@@ -84,7 +84,7 @@ impl Engine {
             // from here on the CTE name resolves to the temp (PG scoping).
             catalog.clear_name_for_statement(&cte.name);
             catalog
-                .create_statement_table(schema)
+                .create_statement_table(schema, spg_storage::shadowing::MadeIn::Scratch)
                 .map_err(EngineError::Storage)?;
             let table = catalog
                 .get_mut(&cte.name)

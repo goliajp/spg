@@ -1458,12 +1458,9 @@ fn build_plan_tree_with_join(
     // Materialized CTE blocks hang as named (`no_arrow`) sub-plans on the
     // root, matching PG's `CTE <name>` label + arrowed body.
     for cte in &stmt.ctes {
-        let label = if cte.recursive {
-            alloc::format!("CTE {} (recursive)", cte.name)
-        } else {
-            alloc::format!("CTE {}", cte.name)
-        };
-        let mut block = PlanNode::new(label);
+        let kind = if cte.recursive { " (recursive)" } else { "" };
+        let name = crate::dml::statement_names::written(&cte.name);
+        let mut block = PlanNode::new(alloc::format!("CTE {name}{kind}"));
         block.no_arrow = true;
         let (verb, table) = match &cte.body {
             spg_sql::ast::CteBody::Select(s) => {

@@ -62,6 +62,8 @@ impl Catalog {
                 crate::shown_relname(new)
             )));
         }
+        // a sequence has no row type: a type of the name is no obstacle
+        Self::not_a_statements_name(new)?;
         self.mark_nontable_dirty(NonTableKind::Sequence, old);
         self.mark_nontable_dirty(NonTableKind::Sequence, new);
         if let Some(mut def) = self.sequences.make_mut().remove(old) {

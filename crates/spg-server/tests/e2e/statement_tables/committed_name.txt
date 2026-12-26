@@ -1,0 +1,140 @@
+## withb a committed b, a WITH query of its name
+C: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (1, 1); CREATE TABLE x (i int)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO x SELECT i FROM b
+A: COMMIT
+F: (relations) -> public.b:r public.x:r public.y:r
+F: SELECT * FROM b -> 1|1
+F: SELECT * FROM x -> 1
+
+## transbins a committed b, the transition table has its name; the other inserts into b
+C: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (1, 1), (2, 2), (3, 3); CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO t VALUES (1)
+B&: INSERT INTO b VALUES (9, 9)
+A: SELECT * FROM b ORDER BY x -> 1|1 | 2|2 | 3|3 | 9|9 || 1|1 | 2|2 | 3|3
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r
+F: SELECT * FROM b ORDER BY x -> 1|1 | 2|2 | 3|3 | 9|9
+F: SELECT * FROM log -> 1
+
+## transbupd the same, the other updates a plain column of b
+C: CREATE TABLE b (x int PRIMARY KEY, y int); INSERT INTO b VALUES (1, 1), (2, 2), (3, 3); CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO t VALUES (1)
+B&: UPDATE b SET y = 7 WHERE x = 1
+A: SELECT * FROM b ORDER BY x -> 1|7 | 2|2 | 3|3 || 1|1 | 2|2 | 3|3
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.b_pkey:i public.log:r public.t:r public.y:r
+F: SELECT * FROM b ORDER BY x -> 1|7 | 2|2 | 3|3
+F: SELECT * FROM log -> 1
+
+## transbkey the same, the other updates the key column of b
+C: CREATE TABLE b (x int PRIMARY KEY, y int); INSERT INTO b VALUES (1, 1), (2, 2), (3, 3); CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO t VALUES (1)
+B&: UPDATE b SET x = 7 WHERE x = 1
+A: SELECT * FROM b ORDER BY x -> 2|2 | 3|3 | 7|1 || 1|1 | 2|2 | 3|3
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.b_pkey:i public.log:r public.t:r public.y:r
+F: SELECT * FROM b ORDER BY x -> 2|2 | 3|3 | 7|1
+F: SELECT * FROM log -> 1
+
+## transbdel the same, the other deletes from b
+C: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (1, 1), (2, 2), (3, 3); CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO t VALUES (1)
+B&: DELETE FROM b WHERE x = 2
+A: SELECT * FROM b ORDER BY x -> 1|1 | 3|3 || 1|1 | 2|2 | 3|3
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r
+F: SELECT * FROM b ORDER BY x -> 1|1 | 3|3
+F: SELECT * FROM log -> 1
+
+## transbopen the same, the other's writes are still open at the block's COMMIT
+C: CREATE TABLE b (x int PRIMARY KEY, y int); INSERT INTO b VALUES (1, 1), (2, 2), (3, 3); CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO t VALUES (1)
+B: BEGIN
+B: INSERT INTO b VALUES (9, 9)
+B: UPDATE b SET y = 7 WHERE x = 1
+B: DELETE FROM b WHERE x = 2
+A: COMMIT
+B: COMMIT
+F: (relations) -> public.b:r public.b_pkey:i public.log:r public.t:r public.y:r
+F: SELECT * FROM b ORDER BY x -> 1|7 | 3|3 | 9|9
+F: SELECT * FROM log -> 1
+
+## transbplace transbins, the block in place
+C: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (1, 1), (2, 2), (3, 3); CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: INSERT INTO t VALUES (1)
+B&: INSERT INTO b VALUES (9, 9)
+A: SELECT * FROM b ORDER BY x -> 1|1 | 2|2 | 3|3 | 9|9 || 1|1 | 2|2 | 3|3
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b ORDER BY x -> 1|1 | 2|2 | 3|3 | 9|9
+F: SELECT * FROM log -> 1
+
+## withexc one session on a copy: an EXCEPTION handler fires in the body while the WITH table stands
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (1), (2); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN BEGIN INSERT INTO log VALUES (1); RAISE EXCEPTION 'x'; EXCEPTION WHEN OTHERS THEN INSERT INTO log VALUES (2); END; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE UPDATE ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) UPDATE t SET i = i + 10 WHERE i IN (SELECT i FROM b)
+A: WITH b AS (SELECT 11 AS i UNION ALL SELECT 12) INSERT INTO t SELECT i FROM b
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 0
+A: COMMIT
+F: (relations) -> public.log:r public.t:r public.y:r
+F: SELECT * FROM t ORDER BY i -> 11 | 11 | 12 | 12
+F: SELECT * FROM log ORDER BY n -> 2 | 2
+
+## withdropped one session: a committed b dropped, a WITH query named b, COMMIT
+C: CREATE TABLE b (x int); INSERT INTO b VALUES (7); CREATE TABLE x (i int)
+A: BEGIN
+A: DROP TABLE b
+A: WITH b AS (SELECT 1 AS i) INSERT INTO x SELECT i FROM b
+B: CREATE TABLE other (i int)
+A: SELECT 1 -> 1
+A: COMMIT
+F: (relations) -> public.other:r public.x:r
+F: SELECT * FROM b -> ERROR:  relation "b" does not exist at character 15
+F: SELECT * FROM x -> 1
+
+## withfreed one session: a committed b dropped, a WITH query named b, a table b made
+C: CREATE TABLE b (x int); INSERT INTO b VALUES (7); CREATE TABLE x (i int)
+A: BEGIN
+A: DROP TABLE b
+A: WITH b AS (SELECT 1 AS i) INSERT INTO x SELECT i FROM b
+A: CREATE TABLE b (z int)
+B: CREATE TABLE other (i int)
+A: SELECT 1 -> 1
+A: INSERT INTO b VALUES (1)
+A: COMMIT
+F: (relations) -> public.b:r public.other:r public.x:r
+F: SELECT z FROM b -> 1
+F: SELECT * FROM x -> 1

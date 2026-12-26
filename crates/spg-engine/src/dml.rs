@@ -16,7 +16,7 @@ mod cold_rows;
 pub(crate) mod conflict_resolve;
 pub(crate) mod conflict_scope;
 mod conflict_update;
-mod cte_order;
+pub(crate) mod cte_order;
 mod fk_cascade;
 pub(crate) mod fk_row_triggers;
 pub(crate) mod implicit_null;
@@ -46,7 +46,9 @@ mod row_warnings;
 mod rule_actions;
 mod set_targets;
 mod source_leaves;
+mod source_names;
 mod source_rows;
+pub(crate) mod statement_names;
 mod update_keys;
 mod update_rows;
 mod update_set;
@@ -54,6 +56,7 @@ mod view_instead;
 mod view_over_base;
 pub(crate) mod view_refs;
 mod view_shape;
+pub(crate) mod with_scope;
 
 pub(crate) use merge_exec::keeps_unmatched;
 pub(crate) use view_shape::ViewNotUpdatable;
@@ -3066,121 +3069,14 @@ impl Engine {
         &mut self,
         mut stmt: InsertStatement,
     ) -> Result<QueryResult, EngineError> {
-        let cte_defs = core::mem::take(&mut stmt.ctes);
+        let mut cte_defs = core::mem::take(&mut stmt.ctes);
         self.guard_dml_target_not_cte(&stmt.table, &cte_defs)?;
-        let mut outer_reads = alloc::collections::BTreeSet::new();
-        collect_insert_reads(&stmt, &mut outer_reads);
-        Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
-        let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
-        self.shadow_ctes(
-            &mut cte_defs,
-            &mut stmt,
-            rename_rel_in_insert,
-            collect_insert_reads,
-        )?;
-        let mut reads = alloc::collections::BTreeSet::new();
-        collect_insert_reads(&stmt, &mut reads);
-        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
+        let (rename, free) = (with_scope::rename, with_scope::free_names);
+        let reads = self.shadow_ctes(&mut cte_defs, &mut stmt, rename, free)?;
+        self.run_with_cte_temps(cte_defs, reads, |engine| {
             engine.resolve_insert_subqueries(&mut stmt, CancelToken::none())?;
             engine.exec_insert(stmt)
         })
-    }
-
-    /// v7.39 (round 150) — PG rejects REFERENCING a data-modifying CTE
-    /// that has no RETURNING clause at parse analysis ("WITH query
-    /// \"d\" does not have a RETURNING clause", 0A000,
-    /// parse_relation.c addRangeTableEntryForCTE): the alias has no
-    /// result shape to scan. An unreferenced no-RETURNING body stays
-    /// legal and still runs. Checked BEFORE any CTE materialises —
-    /// PG errors before execution, so no side effect may land.
-    fn guard_no_returning_cte_refs(
-        ctes: &[spg_sql::ast::Cte],
-        outer_reads: &alloc::collections::BTreeSet<String>,
-    ) -> Result<(), EngineError> {
-        for (i, cte) in ctes.iter().enumerate() {
-            let no_returning = match &cte.body {
-                spg_sql::ast::CteBody::Select(_) => continue,
-                spg_sql::ast::CteBody::Insert(b) => b.returning.is_none(),
-                spg_sql::ast::CteBody::Update(b) => b.returning.is_none(),
-                spg_sql::ast::CteBody::Delete(b) => b.returning.is_none(),
-                spg_sql::ast::CteBody::Merge(b) => b.returning.is_none(),
-            };
-            if !no_returning {
-                continue;
-            }
-            let named = |t: &String| t.eq_ignore_ascii_case(&cte.name);
-            let referenced = outer_reads.iter().any(named)
-                || ctes.iter().enumerate().any(|(j, other)| {
-                    if j == i {
-                        return false;
-                    }
-                    let mut reads = alloc::collections::BTreeSet::new();
-                    collect_cte_body_reads(&other.body, &mut reads);
-                    reads.iter().any(named)
-                });
-            if referenced {
-                return Err(EngineError::Unsupported(alloc::format!(
-                    "WITH query \"{}\" does not have a RETURNING clause",
-                    cte.name
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    /// v7.39 (round 157) — write-path half of the CTE-shadows-table
-    /// support (the read path is round 156): rename each shadowing CTE's
-    /// temp to a fresh `__cte_shadow_*` name and rewrite the LATER
-    /// sibling bodies' read references (the shadowing CTE's own
-    /// non-recursive body keeps seeing the real table; a RECURSIVE
-    /// self-reference renames — it is the CTE). Returns the rename
-    /// pairs; the CALLER must rewrite the outer statement's reads and
-    /// re-verify with `shadow_rename_leak_check`. Later bodies are
-    /// verified here: a surviving old-name read means the rewriter
-    /// missed a spot — fail honestly rather than read the table.
-    pub(crate) fn resolve_cte_table_shadows(
-        &self,
-        ctes: &mut [spg_sql::ast::Cte],
-    ) -> Result<alloc::vec::Vec<(String, String)>, EngineError> {
-        let mut renames: alloc::vec::Vec<(usize, String, String)> = alloc::vec::Vec::new();
-        for i in 0..ctes.len() {
-            let old = ctes[i].name.clone();
-            if self.active_catalog().get(&old).is_none() {
-                continue;
-            }
-            let mut new = alloc::format!("__cte_shadow_{old}");
-            let mut k = 0usize;
-            while self.active_catalog().get(&new).is_some()
-                || ctes.iter().any(|c| c.name.eq_ignore_ascii_case(&new))
-            {
-                k += 1;
-                new = alloc::format!("__cte_shadow_{old}_{k}");
-            }
-            ctes[i].name = new.clone();
-            if ctes[i].recursive {
-                rename_rel_in_cte_body(&mut ctes[i].body, &old, &new);
-            }
-            for c in ctes.iter_mut().skip(i + 1) {
-                if c.name.eq_ignore_ascii_case(&old) {
-                    break;
-                }
-                rename_rel_in_cte_body(&mut c.body, &old, &new);
-            }
-            renames.push((i, old, new));
-        }
-        // Leak check over the later sibling bodies (the shadowing CTE's
-        // own body and EARLIER bodies legitimately read the real table).
-        for (i, old, _) in &renames {
-            for c in ctes.iter().skip(i + 1) {
-                let mut reads = alloc::collections::BTreeSet::new();
-                collect_cte_body_reads(&c.body, &mut reads);
-                if reads.iter().any(|t| t.eq_ignore_ascii_case(old)) {
-                    return Err(cte_shadow_err(old));
-                }
-            }
-        }
-        Ok(renames.into_iter().map(|(_, o, n)| (o, n)).collect())
     }
 
     /// v7.39 (round 149) — PG resolves a DML target only against real
@@ -3213,22 +3109,11 @@ impl Engine {
         mut stmt: spg_sql::ast::UpdateStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let cte_defs = core::mem::take(&mut stmt.ctes);
+        let mut cte_defs = core::mem::take(&mut stmt.ctes);
         self.guard_dml_target_not_cte(&stmt.table, &cte_defs)?;
-        let mut outer_reads = alloc::collections::BTreeSet::new();
-        collect_update_reads(&stmt, &mut outer_reads);
-        Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
-        let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
-        self.shadow_ctes(
-            &mut cte_defs,
-            &mut stmt,
-            rename_rel_in_update,
-            collect_update_reads,
-        )?;
-        let mut reads = alloc::collections::BTreeSet::new();
-        collect_update_reads(&stmt, &mut reads);
-        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
+        let (rename, free) = (with_scope::rename, with_scope::free_names);
+        let reads = self.shadow_ctes(&mut cte_defs, &mut stmt, rename, free)?;
+        self.run_with_cte_temps(cte_defs, reads, |engine| {
             // v7.39 (round 157) — uncorrelated-subquery materialisation
             // for SET / WHERE runs HERE, after the CTE temps installed
             // (the dispatch-level pass skips statements with a WITH).
@@ -3249,22 +3134,11 @@ impl Engine {
         mut stmt: spg_sql::ast::SelectStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let cte_defs = core::mem::take(&mut stmt.ctes);
-        let mut outer_reads = alloc::collections::BTreeSet::new();
-        crate::acl::collect_read_tables(&stmt, &mut outer_reads);
-        Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
-        let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
-        self.shadow_ctes(
-            &mut cte_defs,
-            &mut stmt,
-            rename_rel_in_select,
-            crate::acl::collect_read_tables,
-        )?;
-        let mut reads = alloc::collections::BTreeSet::new();
-        crate::acl::collect_read_tables(&stmt, &mut reads);
+        let mut cte_defs = core::mem::take(&mut stmt.ctes);
+        let (rename, free) = (with_scope::rename, with_scope::free_names);
+        let reads = self.shadow_ctes(&mut cte_defs, &mut stmt, rename, free)?;
         // its calls that write run once the WITH queries have
-        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
+        self.run_with_cte_temps(cte_defs, reads, |engine| {
             engine.resolve_select_writing_calls(&mut stmt)?;
             engine.exec_select_cancel(&stmt, cancel)
         })
@@ -3277,22 +3151,11 @@ impl Engine {
         cancel: CancelToken<'_>,
         profile: merge_stats::MergeProfile,
     ) -> Result<merge_stats::MergeResult, EngineError> {
-        let cte_defs = core::mem::take(&mut stmt.ctes);
+        let mut cte_defs = core::mem::take(&mut stmt.ctes);
         self.guard_dml_target_not_cte(&stmt.target, &cte_defs)?;
-        let mut outer_reads = alloc::collections::BTreeSet::new();
-        collect_merge_reads(&stmt, &mut outer_reads);
-        Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
-        let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
-        self.shadow_ctes(
-            &mut cte_defs,
-            &mut stmt,
-            rename_rel_in_merge,
-            collect_merge_reads,
-        )?;
-        let mut reads = alloc::collections::BTreeSet::new();
-        collect_merge_reads(&stmt, &mut reads);
-        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
+        let (rename, free) = (with_scope::rename, with_scope::free_names);
+        let reads = self.shadow_ctes(&mut cte_defs, &mut stmt, rename, free)?;
+        self.run_with_cte_temps(cte_defs, reads, |engine| {
             engine.exec_merge_bound(&stmt, cancel, profile)
         })
     }
@@ -3303,22 +3166,11 @@ impl Engine {
         mut stmt: spg_sql::ast::DeleteStatement,
         cancel: CancelToken<'_>,
     ) -> Result<QueryResult, EngineError> {
-        let cte_defs = core::mem::take(&mut stmt.ctes);
+        let mut cte_defs = core::mem::take(&mut stmt.ctes);
         self.guard_dml_target_not_cte(&stmt.table, &cte_defs)?;
-        let mut outer_reads = alloc::collections::BTreeSet::new();
-        collect_delete_reads(&stmt, &mut outer_reads);
-        Self::guard_no_returning_cte_refs(&cte_defs, &outer_reads)?;
-        let mut cte_defs = cte_defs;
-        // a CTE sharing a relation's name is renamed, and the statement's references to it with it
-        self.shadow_ctes(
-            &mut cte_defs,
-            &mut stmt,
-            rename_rel_in_delete,
-            collect_delete_reads,
-        )?;
-        let mut reads = alloc::collections::BTreeSet::new();
-        collect_delete_reads(&stmt, &mut reads);
-        self.run_with_cte_temps(&cte_defs, &reads, |engine| {
+        let (rename, free) = (with_scope::rename, with_scope::free_names);
+        let reads = self.shadow_ctes(&mut cte_defs, &mut stmt, rename, free)?;
+        self.run_with_cte_temps(cte_defs, reads, |engine| {
             // v7.39 (round 157) — see exec_update_with_ctes: the
             // uncorrelated-subquery pass runs after the temps install.
             if let Some(w) = &mut stmt.where_ {
@@ -3343,7 +3195,7 @@ impl Engine {
         use spg_sql::ast::CteBody;
         let cancel = CancelToken::none();
         match &cte.body {
-            CteBody::Select(s) if cte.recursive => {
+            CteBody::Select(s) if cte.recursive && cte_order::reads_itself(cte) => {
                 // Reuse the SELECT-side recursive helper by wrapping
                 // through a synthetic Cte (CteBody::Select).
                 let snapshot = self.active_catalog().clone();
@@ -3367,7 +3219,7 @@ impl Engine {
                     QueryResult::Rows { columns, rows } => Ok((columns, rows)),
                     other => Err(EngineError::Unsupported(alloc::format!(
                         "CTE {:?} SELECT body produced {other:?}",
-                        cte.name
+                        statement_names::written(&cte.name)
                     ))),
                 }
             }
@@ -4441,8 +4293,7 @@ fn insert_parsed_rows(
     ))
 }
 
-/// v7.39 (round 150) — relation reads of a CTE body, for the
-/// no-RETURNING-reference guard. Modifying bodies reuse the deep
+/// v7.39 (round 150) — relation reads of a CTE body. Modifying bodies reuse the deep
 /// SELECT walker via a synthetic SELECT carrying their expression
 /// slots (the acl privilege pass uses the same trick), so subquery references are seen too.
 pub(crate) fn collect_cte_body_reads(
@@ -4516,6 +4367,7 @@ pub(crate) fn collect_update_reads(
         push_items(&mut sub, r);
     }
     crate::acl::collect_read_tables(&sub, into);
+    source_names::collect(u.from_sources.as_deref(), into);
 }
 
 pub(crate) fn collect_delete_reads(
@@ -4528,6 +4380,7 @@ pub(crate) fn collect_delete_reads(
         push_items(&mut sub, r);
     }
     crate::acl::collect_read_tables(&sub, into);
+    source_names::collect(d.using.as_deref(), into);
 }
 
 pub(crate) fn collect_merge_reads(
@@ -4563,243 +4416,6 @@ pub(crate) fn collect_merge_reads(
         push_items(&mut sub, r);
     }
     crate::acl::collect_read_tables(&sub, into);
-}
-
-// The write-path CTE machinery installs temps on the LIVE catalog, so a CTE that shadows a
-// real table gets a renamed temp (`__cte_shadow_<name>`) and every READ
-// reference to the name is rewritten to it, honouring PG's WITH scoping:
-//   * the shadowing CTE's own (non-recursive) body still sees the real
-//     table (probe P2/P8); a RECURSIVE self-reference is the CTE (P6);
-//   * later sibling bodies and the outer statement see the CTE (P1-P5);
-//   * DML TARGETS are never renamed — they resolve to real relations only
-//     (probe P6/P7: `INSERT INTO t … FROM t` writes the table, reads the CTE);
-//   * a nested WITH that REDEFINES the name owns it for its whole subtree.
-// After rewriting, the caller re-collects the statement's read set: a surviving reference to the
-// old name means the rewriter missed a spot, which fails rather than silently reads the table.
-
-/// The historic honest error for an unsupported shadow shape.
-fn cte_shadow_err(name: &str) -> EngineError {
-    EngineError::Unsupported(alloc::format!(
-        "CTE name {name:?} shadows an existing table; rename the CTE"
-    ))
-}
-
-/// v7.39 (round 157) — post-rewrite verification: any surviving read of a
-/// renamed (shadowed) name means the rewriter missed a reference — fail
-/// honestly instead of silently reading the real table.
-pub(crate) fn shadow_rename_leak_check(
-    renames: &[(String, String)],
-    reads: &alloc::collections::BTreeSet<String>,
-) -> Result<(), EngineError> {
-    for (old, _) in renames {
-        if reads.iter().any(|t| t.eq_ignore_ascii_case(old)) {
-            return Err(cte_shadow_err(old));
-        }
-    }
-    Ok(())
-}
-
-fn rename_rel_in_table_ref(t: &mut spg_sql::ast::TableRef, old: &str, new: &str) {
-    if let Some(sub) = &mut t.lateral_subquery {
-        rename_rel_in_select(sub, old, new);
-        return;
-    }
-    if !t.names_a_relation() {
-        // The synthetic sources aren't tables, but their argument
-        // expressions may carry subqueries that read the name.
-        if let Some(e) = &mut t.unnest_expr {
-            rename_rel_in_expr(e, old, new);
-        }
-        let rows_from = t.rows_from.iter_mut().flatten().flat_map(|(_, a)| a);
-        for a in t.generate_series_args.iter_mut().flatten().chain(rows_from) {
-            rename_rel_in_expr(a, old, new);
-        }
-        if let Some((_, e)) = &mut t.jsonb_each_text_arg {
-            rename_rel_in_expr(e, old, new);
-        }
-        if let Some(b) = &mut t.table_fn_call {
-            for a in &mut b.1 {
-                rename_rel_in_expr(a, old, new);
-            }
-        }
-        return;
-    }
-    // a name written with its schema means the relation, never a CTE
-    if t.qualified {
-        crate::cte_namesakes::mark_or_unmark(t, old);
-        return;
-    }
-    if t.name.eq_ignore_ascii_case(old) {
-        // Keep the user-visible alias: an unaliased table ref is referred
-        // to by its name in column qualifiers, which must keep resolving.
-        if t.alias.is_none() {
-            t.alias = Some(t.name.clone());
-        }
-        t.name = new.into();
-    }
-}
-
-fn rename_rel_in_expr(e: &mut spg_sql::ast::Expr, old: &str, new: &str) {
-    use spg_sql::ast::Expr;
-    crate::expr_analysis::rewrite_nodes_mut(e, &mut |n| match n {
-        Expr::ScalarSubquery(s) => {
-            rename_rel_in_select(s, old, new);
-            true
-        }
-        Expr::Exists { subquery, .. } => {
-            rename_rel_in_select(subquery, old, new);
-            true
-        }
-        Expr::InSubquery { expr, subquery, .. } => {
-            rename_rel_in_expr(expr, old, new);
-            rename_rel_in_select(subquery, old, new);
-            true
-        }
-        Expr::RowInSubquery { row, subquery, .. } | Expr::RowCmpSubquery { row, subquery, .. } => {
-            for x in row {
-                rename_rel_in_expr(x, old, new);
-            }
-            rename_rel_in_select(subquery, old, new);
-            true
-        }
-        _ => false,
-    });
-}
-
-pub(crate) fn rename_rel_in_select(s: &mut spg_sql::ast::SelectStatement, old: &str, new: &str) {
-    // A nested WITH redefining the name owns it for this whole subtree.
-    if s.ctes.iter().any(|c| c.name.eq_ignore_ascii_case(old)) {
-        return;
-    }
-    for cte in &mut s.ctes {
-        rename_rel_in_cte_body(&mut cte.body, old, new);
-    }
-    if let Some(from) = &mut s.from {
-        rename_rel_in_table_ref(&mut from.primary, old, new);
-        for j in &mut from.joins {
-            rename_rel_in_table_ref(&mut j.table, old, new);
-            if let Some(on) = &mut j.on {
-                rename_rel_in_expr(on, old, new);
-            }
-        }
-    }
-    for item in &mut s.items {
-        if let SelectItem::Expr { expr, .. } = item {
-            rename_rel_in_expr(expr, old, new);
-        }
-    }
-    if let Some(w) = &mut s.where_ {
-        rename_rel_in_expr(w, old, new);
-    }
-    if let Some(h) = &mut s.having {
-        rename_rel_in_expr(h, old, new);
-    }
-    if let Some(gs) = &mut s.group_by {
-        for g in gs {
-            rename_rel_in_expr(g, old, new);
-        }
-    }
-    for o in &mut s.order_by {
-        rename_rel_in_expr(&mut o.expr, old, new);
-    }
-    for (_, peer) in &mut s.unions {
-        rename_rel_in_select(peer, old, new);
-    }
-}
-
-fn rename_rel_in_returning(items: &mut Option<Vec<SelectItem>>, old: &str, new: &str) {
-    if let Some(items) = items {
-        for it in items.iter_mut() {
-            if let SelectItem::Expr { expr, .. } = it {
-                rename_rel_in_expr(expr, old, new);
-            }
-        }
-    }
-}
-
-pub(crate) fn rename_rel_in_insert(i: &mut InsertStatement, old: &str, new: &str) {
-    // `i.table` is the DML target — never renamed.
-    for row in &mut i.rows {
-        for e in row {
-            rename_rel_in_expr(e, old, new);
-        }
-    }
-    if let Some(src) = &mut i.select_source {
-        rename_rel_in_select(src, old, new);
-    }
-    if let Some(oc) = &mut i.on_conflict
-        && let spg_sql::ast::OnConflictAction::Update {
-            assignments,
-            where_,
-        } = &mut oc.action
-    {
-        for (_, e) in assignments {
-            rename_rel_in_expr(e, old, new);
-        }
-        if let Some(w) = where_ {
-            rename_rel_in_expr(w, old, new);
-        }
-    }
-    rename_rel_in_returning(&mut i.returning, old, new);
-}
-
-pub(crate) fn rename_rel_in_update(u: &mut spg_sql::ast::UpdateStatement, old: &str, new: &str) {
-    for (_, e) in &mut u.assignments {
-        rename_rel_in_expr(e, old, new);
-    }
-    if let Some(w) = &mut u.where_ {
-        rename_rel_in_expr(w, old, new);
-    }
-    rename_rel_in_returning(&mut u.returning, old, new);
-}
-
-pub(crate) fn rename_rel_in_delete(d: &mut spg_sql::ast::DeleteStatement, old: &str, new: &str) {
-    if let Some(w) = &mut d.where_ {
-        rename_rel_in_expr(w, old, new);
-    }
-    rename_rel_in_returning(&mut d.returning, old, new);
-}
-
-pub(crate) fn rename_rel_in_merge(m: &mut spg_sql::ast::MergeStatement, old: &str, new: &str) {
-    // `m.target` is the DML target — never renamed. The SOURCE is a read.
-    if let Some(src) = &mut m.source_select {
-        rename_rel_in_select(src, old, new);
-    } else if m.source.eq_ignore_ascii_case(old) {
-        if m.source_alias.is_none() {
-            m.source_alias = Some(String::from(m.source_name()));
-        }
-        m.source = new.into();
-    }
-    rename_rel_in_expr(&mut m.on, old, new);
-    for cl in &mut m.clauses {
-        if let Some(c) = &mut cl.condition {
-            rename_rel_in_expr(c, old, new);
-        }
-        match &mut cl.action {
-            spg_sql::ast::MergeAction::Insert { values, .. } => {
-                for v in values {
-                    rename_rel_in_expr(v, old, new);
-                }
-            }
-            spg_sql::ast::MergeAction::Update { assignments } => {
-                for (_, e) in assignments {
-                    rename_rel_in_expr(e, old, new);
-                }
-            }
-            spg_sql::ast::MergeAction::Delete | spg_sql::ast::MergeAction::DoNothing => {}
-        }
-    }
-    rename_rel_in_returning(&mut m.returning, old, new);
-}
-
-pub(crate) fn rename_rel_in_cte_body(body: &mut spg_sql::ast::CteBody, old: &str, new: &str) {
-    match body {
-        spg_sql::ast::CteBody::Select(s) => rename_rel_in_select(s, old, new),
-        spg_sql::ast::CteBody::Insert(b) => rename_rel_in_insert(b, old, new),
-        spg_sql::ast::CteBody::Update(b) => rename_rel_in_update(b, old, new),
-        spg_sql::ast::CteBody::Delete(b) => rename_rel_in_delete(b, old, new),
-        spg_sql::ast::CteBody::Merge(b) => rename_rel_in_merge(b, old, new),
-    }
 }
 
 /// v7.40.0 — MySQL's own sentence for a value that is not a date.

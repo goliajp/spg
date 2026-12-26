@@ -83,7 +83,118 @@ pub enum JsonTableOnBehavior {
     Default(Box<Expr>),
 }
 
+impl JsonTable {
+    /// Every expression the item carries: the document, what it passes, and
+    /// each DEFAULT of its columns, nested ones too, and of its own ON ERROR.
+    pub fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        let Self {
+            doc,
+            row_path: _,
+            columns,
+            passing,
+            on_error,
+        } = self;
+        let mut all = Vec::from([&**doc]);
+        all.extend(passing.iter().map(|(_, e)| e));
+        columns.iter().for_each(|c| c.defaults(&mut all));
+        all.extend(on_error.default_expr());
+        all.into_iter()
+    }
+
+    /// The mutable twin of [`Self::exprs`].
+    pub fn exprs_mut(&mut self) -> impl Iterator<Item = &mut Expr> {
+        let Self {
+            doc,
+            row_path: _,
+            columns,
+            passing,
+            on_error,
+        } = self;
+        let mut all = Vec::from([&mut **doc]);
+        all.extend(passing.iter_mut().map(|(_, e)| e));
+        columns.iter_mut().for_each(|c| c.defaults_mut(&mut all));
+        all.extend(on_error.default_expr_mut());
+        all.into_iter()
+    }
+}
+
+impl JsonTableColumn {
+    fn defaults<'a>(&'a self, into: &mut Vec<&'a Expr>) {
+        match self {
+            Self::Ordinality { name: _ } => {}
+            Self::Regular {
+                name: _,
+                ty: _,
+                path: _,
+                exists: _,
+                format_json: _,
+                wrapper: _,
+                omit_quotes: _,
+                on_empty,
+                on_error,
+            } => into.extend(
+                [on_empty, on_error]
+                    .into_iter()
+                    .filter_map(|b| b.default_expr()),
+            ),
+            Self::Nested { path: _, columns } => columns.iter().for_each(|c| c.defaults(into)),
+        }
+    }
+
+    fn defaults_mut<'a>(&'a mut self, into: &mut Vec<&'a mut Expr>) {
+        match self {
+            Self::Ordinality { name: _ } => {}
+            Self::Regular {
+                name: _,
+                ty: _,
+                path: _,
+                exists: _,
+                format_json: _,
+                wrapper: _,
+                omit_quotes: _,
+                on_empty,
+                on_error,
+            } => {
+                into.extend(
+                    [on_empty, on_error]
+                        .into_iter()
+                        .filter_map(|b| b.default_expr_mut()),
+                );
+            }
+            Self::Nested { path: _, columns } => {
+                columns.iter_mut().for_each(|c| c.defaults_mut(into));
+            }
+        }
+    }
+}
+
 impl JsonTableOnBehavior {
+    fn default_expr(&self) -> Option<&Expr> {
+        match self {
+            Self::Default(e) => Some(e),
+            Self::Null
+            | Self::Error
+            | Self::EmptyArray
+            | Self::EmptyObject
+            | Self::True
+            | Self::False
+            | Self::Unknown => None,
+        }
+    }
+
+    fn default_expr_mut(&mut self) -> Option<&mut Expr> {
+        match self {
+            Self::Default(e) => Some(e),
+            Self::Null
+            | Self::Error
+            | Self::EmptyArray
+            | Self::EmptyObject
+            | Self::True
+            | Self::False
+            | Self::Unknown => None,
+        }
+    }
+
     /// The keyword it is written with, `None` for DEFAULT.
     #[must_use]
     pub fn keyword(&self) -> Option<&'static str> {

@@ -6,9 +6,13 @@ use alloc::borrow::Cow;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use spg_sql::ast::{CreateTriggerStatement, Cte, Statement, TriggerEvent, TriggerTiming};
+use spg_sql::ast::{
+    CreateTriggerStatement, Cte, SelectStatement, Statement, TriggerEvent, TriggerTiming,
+};
 use spg_storage::{Row, TriggerDef, Value};
 
+use crate::dml::statement_names;
+use crate::dml::with_scope::{Scoped, rename};
 use crate::{CancelToken, Engine, EngineError, triggers};
 
 mod fk_rows;
@@ -132,15 +136,32 @@ fn cte(name: &str, held: &str) -> Result<Cte, EngineError> {
 
 /// `stmt` with `ctes` ahead of its own, where it can have a WITH.
 pub(crate) fn with_ctes(stmt: &mut Statement, ctes: &[Cte]) {
-    let own = match stmt {
-        Statement::Select(s) => &mut s.ctes,
-        Statement::Insert(s) => &mut s.ctes,
-        Statement::Update(s) => &mut s.ctes,
-        Statement::Delete(s) => &mut s.ctes,
-        Statement::Merge(s) => &mut s.ctes,
-        _ => return,
-    };
-    own.splice(0..0, ctes.iter().cloned());
+    match stmt {
+        Statement::Select(s) => with_ctes_in(s, ctes),
+        Statement::Insert(s) => splice(s, ctes, |s| &mut s.ctes),
+        Statement::Update(s) => splice(s, ctes, |s| &mut s.ctes),
+        Statement::Delete(s) => splice(s, ctes, |s| &mut s.ctes),
+        Statement::Merge(s) => splice(s, ctes, |s| &mut s.ctes),
+        _ => {}
+    }
+}
+
+pub(crate) fn with_ctes_in(s: &mut SelectStatement, ctes: &[Cte]) {
+    splice(s, ctes, |s| &mut s.ctes);
+}
+
+/// Put `ctes` ahead of the list `own` of `stmt`. One whose name the list
+/// takes again is read under a name of its own, where `stmt` still means it.
+fn splice<S: Scoped>(stmt: &mut S, ctes: &[Cte], own: fn(&mut S) -> &mut Vec<Cte>) {
+    let mut given = ctes.to_vec();
+    for g in &mut given {
+        if own(stmt).iter().any(|c| c.name == g.name) {
+            let held = statement_names::given(&g.name);
+            rename(stmt, &g.name, &held);
+            g.name = held;
+        }
+    }
+    own(stmt).splice(0..0, given);
 }
 
 impl Engine {

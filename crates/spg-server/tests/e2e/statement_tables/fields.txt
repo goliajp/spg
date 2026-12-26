@@ -1,0 +1,461 @@
+## fieldsb every field that can name a relation reads the WITH query, with a table of the name
+C: CREATE TABLE t (i int); CREATE TABLE u (i int); INSERT INTO u VALUES (5), (6); CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE k (i int PRIMARY KEY); INSERT INTO k VALUES (1); CREATE VIEW now AS SELECT 't ' || coalesce(string_agg(i::text, ',' ORDER BY i), 'empty') FROM t UNION ALL SELECT 'm ' || coalesce(string_agg(i::text, ',' ORDER BY i), 'empty') FROM m UNION ALL SELECT 'k ' || coalesce(string_agg(i::text, ',' ORDER BY i), 'empty') FROM k; CREATE TABLE b (i int); INSERT INTO b VALUES (98), (99)
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t WITH a AS (SELECT i FROM b) SELECT i FROM a
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT (SELECT i FROM b)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM b
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT u.i FROM u JOIN b ON b.i = u.i
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT u.i FROM u JOIN m ON m.i > (SELECT i FROM b)
+A: SELECT * FROM now -> t 5,5,6,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u WHERE i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT max(i) FROM u GROUP BY (SELECT i FROM b)
+A: SELECT * FROM now -> t 6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT max(i) FROM u HAVING max(i) > (SELECT i FROM b)
+A: SELECT * FROM now -> t 6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT 1 UNION ALL SELECT i FROM b
+A: SELECT * FROM now -> t 1,5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u ORDER BY (SELECT i FROM b)
+A: SELECT * FROM now -> t 5,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u WINDOW w AS (ORDER BY (SELECT i FROM b))
+A: SELECT * FROM now -> t 5,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM (SELECT i FROM b) s
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT u.i FROM u LEFT JOIN (m JOIN b ON true) ON true
+A: SELECT * FROM now -> t 5,5,6,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x.i FROM b AS x(i)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM unnest(ARRAY(SELECT i FROM b)) AS x
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM generate_series(1, (SELECT i FROM b)) AS x
+A: SELECT * FROM now -> t 1,2,3,4,5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT 1 FROM jsonb_each_text((SELECT jsonb_build_object('k', i) FROM b))
+A: SELECT * FROM now -> t 1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM jsonb_populate_record(NULL::t, (SELECT jsonb_build_object('i', i) FROM b))
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT 1 FROM ROWS FROM (generate_series(1, (SELECT i FROM b)))
+A: SELECT * FROM now -> t 1,1,1,1,1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM JSON_TABLE((SELECT to_jsonb(i) FROM b), '$' COLUMNS (x int PATH '$'))
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM XMLTABLE('/r' PASSING (SELECT xmlelement(name r, i) FROM b) COLUMNS x int PATH '.')
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO t SELECT i FROM a RETURNING i) SELECT * FROM c -> 5
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t VALUES ((SELECT i FROM b))
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO k VALUES (1) ON CONFLICT (i) DO UPDATE SET i = (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 5
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO k VALUES (1) ON CONFLICT (i) DO UPDATE SET i = 2 WHERE k.i < (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 2
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t VALUES (1) RETURNING (SELECT i FROM b) -> 5
+A: SELECT * FROM now -> t 1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE m SET i = m.i + 100 FROM a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 105
+A: SELECT * FROM now -> t empty | m 30,31,105 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 5,5 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = b.i FROM b WHERE m.i = b.i + 25 RETURNING b.i -> 5
+A: SELECT * FROM now -> t empty | m 5,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 FROM u WHERE m.i = u.i AND u.i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 1,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = (SELECT i FROM b) FROM u WHERE m.i = u.i + 25
+A: SELECT * FROM now -> t empty | m 5,5 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 FROM u WHERE m.i = u.i RETURNING (SELECT i FROM b) -> 5
+A: SELECT * FROM now -> t empty | m 1,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 WHERE i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 1,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 RETURNING (SELECT i FROM b) -> 5 | 5
+A: SELECT * FROM now -> t empty | m 1,1 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) DELETE FROM m USING a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 5
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m WHERE i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m RETURNING (SELECT i FROM b) -> 5 | 5
+A: SELECT * FROM now -> t empty | m empty | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m USING b WHERE m.i = b.i + 25 RETURNING b.i -> 5
+A: SELECT * FROM now -> t empty | m 31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m USING u WHERE m.i = u.i AND u.i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m USING u WHERE m.i = u.i RETURNING (SELECT i FROM b) -> 5
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) MERGE INTO m USING a ON m.i = a.i WHEN NOT MATCHED THEN INSERT VALUES (a.i) RETURNING m.i) SELECT * FROM c -> 5
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING b ON m.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i)
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING (SELECT i FROM b) s ON m.i = s.i WHEN NOT MATCHED THEN INSERT VALUES (s.i)
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (10)
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i + (SELECT i FROM b) WHEN MATCHED THEN DELETE
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5), (6)
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i WHEN MATCHED AND m.i > (SELECT i FROM b) THEN DELETE
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i WHEN NOT MATCHED THEN INSERT VALUES ((SELECT i FROM b))
+A: SELECT * FROM now -> t empty | m 5,5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i + 25 WHEN MATCHED THEN UPDATE SET i = (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 5,5 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i WHEN NOT MATCHED THEN INSERT VALUES (u.i) RETURNING (SELECT i FROM b) -> 5 | 5
+A: SELECT * FROM now -> t empty | m 5,6,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i), c AS (SELECT i FROM b) INSERT INTO t SELECT i FROM c
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)) FROM u
+A: SELECT * FROM now -> t 1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT max(i ORDER BY (SELECT i FROM b)) FROM u
+A: SELECT * FROM now -> t 6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT sum(i) OVER (PARTITION BY (SELECT i FROM b)) FROM u
+A: SELECT * FROM now -> t 11,11 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM b
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+F: SELECT * FROM now -> t empty | m 30,31 | k 1
+F: (relations) -> public.b:r public.k:r public.k_pkey:i public.m:r public.now:v public.t:r public.u:r
+
+## fieldsnone every field that can name a relation reads the WITH query, without one
+C: CREATE TABLE t (i int); CREATE TABLE u (i int); INSERT INTO u VALUES (5), (6); CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE k (i int PRIMARY KEY); INSERT INTO k VALUES (1); CREATE VIEW now AS SELECT 't ' || coalesce(string_agg(i::text, ',' ORDER BY i), 'empty') FROM t UNION ALL SELECT 'm ' || coalesce(string_agg(i::text, ',' ORDER BY i), 'empty') FROM m UNION ALL SELECT 'k ' || coalesce(string_agg(i::text, ',' ORDER BY i), 'empty') FROM k
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t WITH a AS (SELECT i FROM b) SELECT i FROM a
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT (SELECT i FROM b)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM b
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT u.i FROM u JOIN b ON b.i = u.i
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT u.i FROM u JOIN m ON m.i > (SELECT i FROM b)
+A: SELECT * FROM now -> t 5,5,6,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u WHERE i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT max(i) FROM u GROUP BY (SELECT i FROM b)
+A: SELECT * FROM now -> t 6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT max(i) FROM u HAVING max(i) > (SELECT i FROM b)
+A: SELECT * FROM now -> t 6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT 1 UNION ALL SELECT i FROM b
+A: SELECT * FROM now -> t 1,5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u ORDER BY (SELECT i FROM b)
+A: SELECT * FROM now -> t 5,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u WINDOW w AS (ORDER BY (SELECT i FROM b))
+A: SELECT * FROM now -> t 5,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM (SELECT i FROM b) s
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT u.i FROM u LEFT JOIN (m JOIN b ON true) ON true
+A: SELECT * FROM now -> t 5,5,6,6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x.i FROM b AS x(i)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM unnest(ARRAY(SELECT i FROM b)) AS x
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM generate_series(1, (SELECT i FROM b)) AS x
+A: SELECT * FROM now -> t 1,2,3,4,5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT 1 FROM jsonb_each_text((SELECT jsonb_build_object('k', i) FROM b))
+A: SELECT * FROM now -> t 1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM jsonb_populate_record(NULL::t, (SELECT jsonb_build_object('i', i) FROM b))
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT 1 FROM ROWS FROM (generate_series(1, (SELECT i FROM b)))
+A: SELECT * FROM now -> t 1,1,1,1,1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM JSON_TABLE((SELECT to_jsonb(i) FROM b), '$' COLUMNS (x int PATH '$'))
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT x FROM XMLTABLE('/r' PASSING (SELECT xmlelement(name r, i) FROM b) COLUMNS x int PATH '.')
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO t SELECT i FROM a RETURNING i) SELECT * FROM c -> 5
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t VALUES ((SELECT i FROM b))
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO k VALUES (1) ON CONFLICT (i) DO UPDATE SET i = (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 5
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO k VALUES (1) ON CONFLICT (i) DO UPDATE SET i = 2 WHERE k.i < (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 2
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t VALUES (1) RETURNING (SELECT i FROM b) -> 5
+A: SELECT * FROM now -> t 1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE m SET i = m.i + 100 FROM a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 105
+A: SELECT * FROM now -> t empty | m 30,31,105 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 5,5 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = b.i FROM b WHERE m.i = b.i + 25 RETURNING b.i -> 5
+A: SELECT * FROM now -> t empty | m 5,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 FROM u WHERE m.i = u.i AND u.i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 1,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = (SELECT i FROM b) FROM u WHERE m.i = u.i + 25
+A: SELECT * FROM now -> t empty | m 5,5 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 FROM u WHERE m.i = u.i RETURNING (SELECT i FROM b) -> 5
+A: SELECT * FROM now -> t empty | m 1,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 WHERE i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 1,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) UPDATE m SET i = 1 RETURNING (SELECT i FROM b) -> 5 | 5
+A: SELECT * FROM now -> t empty | m 1,1 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) DELETE FROM m USING a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 5
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m WHERE i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m RETURNING (SELECT i FROM b) -> 5 | 5
+A: SELECT * FROM now -> t empty | m empty | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m USING b WHERE m.i = b.i + 25 RETURNING b.i -> 5
+A: SELECT * FROM now -> t empty | m 31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m USING u WHERE m.i = u.i AND u.i IN (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5)
+A: WITH b AS (SELECT 5 AS i) DELETE FROM m USING u WHERE m.i = u.i RETURNING (SELECT i FROM b) -> 5
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i), c AS (WITH a AS (SELECT i FROM b) MERGE INTO m USING a ON m.i = a.i WHEN NOT MATCHED THEN INSERT VALUES (a.i) RETURNING m.i) SELECT * FROM c -> 5
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING b ON m.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i)
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING (SELECT i FROM b) s ON m.i = s.i WHEN NOT MATCHED THEN INSERT VALUES (s.i)
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (10)
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i + (SELECT i FROM b) WHEN MATCHED THEN DELETE
+A: SELECT * FROM now -> t empty | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: INSERT INTO m VALUES (5), (6)
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i WHEN MATCHED AND m.i > (SELECT i FROM b) THEN DELETE
+A: SELECT * FROM now -> t empty | m 5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i WHEN NOT MATCHED THEN INSERT VALUES ((SELECT i FROM b))
+A: SELECT * FROM now -> t empty | m 5,5,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i + 25 WHEN MATCHED THEN UPDATE SET i = (SELECT i FROM b)
+A: SELECT * FROM now -> t empty | m 5,5 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) MERGE INTO m USING u ON m.i = u.i WHEN NOT MATCHED THEN INSERT VALUES (u.i) RETURNING (SELECT i FROM b) -> 5 | 5
+A: SELECT * FROM now -> t empty | m 5,6,30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i), c AS (SELECT i FROM b) INSERT INTO t SELECT i FROM c
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)) FROM u
+A: SELECT * FROM now -> t 1 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM u WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT max(i ORDER BY (SELECT i FROM b)) FROM u
+A: SELECT * FROM now -> t 6 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT sum(i) OVER (PARTITION BY (SELECT i FROM b)) FROM u
+A: SELECT * FROM now -> t 11,11 | m 30,31 | k 1
+A: ROLLBACK
+A: BEGIN
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT i FROM b
+A: SELECT * FROM now -> t 5 | m 30,31 | k 1
+A: ROLLBACK
+F: SELECT * FROM now -> t empty | m 30,31 | k 1
+F: (relations) -> public.k:r public.k_pkey:i public.m:r public.now:v public.t:r public.u:r

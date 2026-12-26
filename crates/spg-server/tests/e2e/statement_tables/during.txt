@@ -1,0 +1,45 @@
+## withinner the other commits b while a statement with a WITH query named b runs a trigger
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=:
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t -> 1
+F: SELECT * FROM log -> 1
+
+## withinnerplace withinner, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=:
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t -> 1
+F: SELECT * FROM log -> 1
+
+## withinnerauto withinner, no block
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=:
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t -> 1
+F: SELECT * FROM log -> 1

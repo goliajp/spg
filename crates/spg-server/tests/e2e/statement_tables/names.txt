@@ -1,0 +1,246 @@
+## nm1 one session, a committed b: develop renames every WITH query named b; what shows the name
+C: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9); CREATE TABLE t (i int); CREATE TABLE tx (s text); CREATE TABLE log (n int)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT b.i FROM b RETURNING i -> 1
+A: WITH b AS (SELECT 2 AS i) INSERT INTO t SELECT q.i FROM b AS q RETURNING * -> 2
+A: WITH b AS (SELECT 1 AS i, 2 AS j) INSERT INTO tx SELECT b::text FROM b RETURNING s -> (1,2)
+A: WITH b AS (SELECT 1 AS i, 2 AS j) INSERT INTO tx SELECT row_to_json(b)::text FROM b RETURNING s -> {"i":1,"j":2}
+A: WITH b AS (SELECT 3 AS i) INSERT INTO t SELECT b.* FROM b RETURNING t.* -> 3
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT nocol FROM b -> ERROR:  column "nocol" does not exist at character 48
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT b.nocol FROM b -> ERROR:  column b.nocol does not exist at character 48
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM public.b -> ERROR:  column "i" does not exist at character 48
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT x FROM public.b RETURNING i -> 9
+A: WITH b AS (SELECT 'a' AS i) INSERT INTO t SELECT i FROM b -> ERROR:  column "i" is of type integer but expression is of type text at character 50
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b, b -> ERROR:  table name "b" specified more than once
+A: WITH b AS (SELECT 1/0 AS i) INSERT INTO t SELECT i FROM b -> ERROR:  division by zero
+A: WITH b AS (SELECT 1 AS i), b AS (SELECT 2 AS i) INSERT INTO t SELECT i FROM b -> ERROR:  WITH query name "b" specified more than once at character 28
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM nob -> ERROR:  relation "nob" does not exist at character 55
+A: WITH b AS (SELECT x FROM b) INSERT INTO t SELECT x FROM b RETURNING i -> 9
+A: WITH RECURSIVE b(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM b WHERE i < 12) INSERT INTO t SELECT i FROM b RETURNING i -> 10 | 11 | 12
+A: WITH b AS (SELECT 20 AS i), c AS (SELECT i + 1 AS i FROM b) INSERT INTO t SELECT c.i FROM c, b RETURNING i -> 21
+A: WITH b AS (SELECT 30 AS i) INSERT INTO t SELECT (WITH b AS (SELECT 31 AS i) SELECT i FROM b) RETURNING i -> 31
+A: WITH b AS (SELECT 32 AS i) INSERT INTO t SELECT s.i FROM (SELECT i FROM b) s RETURNING i -> 32
+A: WITH b AS (SELECT 33 AS i) INSERT INTO t SELECT 34 WHERE EXISTS (SELECT 1 FROM b WHERE b.i = 33) RETURNING i -> 34
+A: WITH b AS (INSERT INTO t VALUES (40) RETURNING i) INSERT INTO t SELECT i + 1 FROM b RETURNING i -> 41
+A: WITH b AS (INSERT INTO b VALUES (5, 5) RETURNING x) INSERT INTO t SELECT x FROM b RETURNING i -> 5
+A: WITH b AS (DELETE FROM t WHERE i >= 40 RETURNING i) INSERT INTO log SELECT i FROM b RETURNING n -> 40 | 41
+A: WITH b AS (SELECT 1 AS i) INSERT INTO b SELECT i, i FROM b RETURNING b.x, b -> 1|(1,1)
+A: EXPLAIN (COSTS OFF) WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b -> Insert on t |   ->  Seq Scan on b
+A: EXPLAIN (COSTS OFF) WITH b AS (SELECT 1 AS i) UPDATE t SET i = 0 FROM b WHERE t.i = b.i -> Update on t |   ->  Seq Scan on t |         Filter: (EXISTS (SELECT 1 FROM b WHERE (t.i = b.i)))
+A: WITH b AS (SELECT 1 AS i) UPDATE t SET i = b.i + 100 FROM b WHERE t.i = b.i RETURNING b.i, t.i, b -> 1|101|(1)
+A: WITH b AS (SELECT 101 AS i) DELETE FROM t USING b WHERE t.i = b.i RETURNING b.* -> 101
+A: WITH b AS (SELECT 2 AS i) MERGE INTO t USING b ON t.i = b.i WHEN MATCHED THEN UPDATE SET i = b.i + 200 WHEN NOT MATCHED THEN INSERT VALUES (b.i)
+A: WITH b AS (SELECT 1 AS i) UPDATE t SET i = b.nocol FROM b -> ERROR:  column b.nocol does not exist at character 44
+A: PREPARE p(int) AS WITH b AS (SELECT $1 AS i) INSERT INTO t SELECT i FROM b RETURNING i
+A: EXECUTE p(50) -> 50
+A: DROP TABLE b
+A: EXECUTE p(51) -> 51
+A: CREATE TABLE b (z text)
+A: EXECUTE p(52) -> 52
+A: SELECT * FROM t ORDER BY i -> 3 | 5 | 9 | 9 | 10 | 11 | 12 | 21 | 31 | 32 | 34 | 50 | 51 | 52 | 202
+A: SELECT * FROM tx ORDER BY s -> (1,2) | {"i":1,"j":2}
+A: SELECT relname FROM pg_class WHERE relname LIKE '%cte%' OR relname LIKE '%shadow%' -> pg_shadow | character_sets | collation_character_set_applicability
+F: (relations) -> public.b:r public.log:r public.t:r public.tx:r
+
+## nm1none the statements of nm1 without a table b
+C: CREATE TABLE t (i int); CREATE TABLE tx (s text); CREATE TABLE log (n int)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT b.i FROM b RETURNING i -> 1
+A: WITH b AS (SELECT 2 AS i) INSERT INTO t SELECT q.i FROM b AS q RETURNING * -> 2
+A: WITH b AS (SELECT 1 AS i, 2 AS j) INSERT INTO tx SELECT b::text FROM b RETURNING s -> (1,2)
+A: WITH b AS (SELECT 1 AS i, 2 AS j) INSERT INTO tx SELECT row_to_json(b)::text FROM b RETURNING s -> {"i":1,"j":2}
+A: WITH b AS (SELECT 3 AS i) INSERT INTO t SELECT b.* FROM b RETURNING t.* -> 3
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT nocol FROM b -> ERROR:  column "nocol" does not exist at character 48
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT b.nocol FROM b -> ERROR:  column b.nocol does not exist at character 48
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM public.b -> ERROR:  relation "public.b" does not exist at character 55
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT x FROM public.b RETURNING i -> ERROR:  relation "public.b" does not exist at character 55
+A: WITH b AS (SELECT 'a' AS i) INSERT INTO t SELECT i FROM b -> ERROR:  column "i" is of type integer but expression is of type text at character 50
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b, b -> ERROR:  table name "b" specified more than once
+A: WITH b AS (SELECT 1/0 AS i) INSERT INTO t SELECT i FROM b -> ERROR:  division by zero
+A: WITH b AS (SELECT 1 AS i), b AS (SELECT 2 AS i) INSERT INTO t SELECT i FROM b -> ERROR:  WITH query name "b" specified more than once at character 28
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM nob -> ERROR:  relation "nob" does not exist at character 55
+A: WITH b AS (SELECT x FROM b) INSERT INTO t SELECT x FROM b RETURNING i -> ERROR:  relation "b" does not exist at character 26
+A: WITH RECURSIVE b(i) AS (SELECT 10 UNION ALL SELECT i + 1 FROM b WHERE i < 12) INSERT INTO t SELECT i FROM b RETURNING i -> 10 | 11 | 12
+A: WITH b AS (SELECT 20 AS i), c AS (SELECT i + 1 AS i FROM b) INSERT INTO t SELECT c.i FROM c, b RETURNING i -> 21
+A: WITH b AS (SELECT 30 AS i) INSERT INTO t SELECT (WITH b AS (SELECT 31 AS i) SELECT i FROM b) RETURNING i -> 31
+A: WITH b AS (SELECT 32 AS i) INSERT INTO t SELECT s.i FROM (SELECT i FROM b) s RETURNING i -> 32
+A: WITH b AS (SELECT 33 AS i) INSERT INTO t SELECT 34 WHERE EXISTS (SELECT 1 FROM b WHERE b.i = 33) RETURNING i -> 34
+A: WITH b AS (INSERT INTO t VALUES (40) RETURNING i) INSERT INTO t SELECT i + 1 FROM b RETURNING i -> 41
+A: WITH b AS (INSERT INTO b VALUES (5, 5) RETURNING x) INSERT INTO t SELECT x FROM b RETURNING i -> ERROR:  relation "b" does not exist at character 24
+A: WITH b AS (DELETE FROM t WHERE i >= 40 RETURNING i) INSERT INTO log SELECT i FROM b RETURNING n -> 40 | 41
+A: WITH b AS (SELECT 1 AS i) INSERT INTO b SELECT i, i FROM b RETURNING b.x, b -> ERROR:  relation "b" does not exist at character 39
+A: EXPLAIN (COSTS OFF) WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b -> Insert on t |   ->  Seq Scan on b
+A: EXPLAIN (COSTS OFF) WITH b AS (SELECT 1 AS i) UPDATE t SET i = 0 FROM b WHERE t.i = b.i -> Update on t |   ->  Seq Scan on t |         Filter: (EXISTS (SELECT 1 FROM b WHERE (t.i = b.i)))
+A: WITH b AS (SELECT 1 AS i) UPDATE t SET i = b.i + 100 FROM b WHERE t.i = b.i RETURNING b.i, t.i, b -> 1|101|(1)
+A: WITH b AS (SELECT 101 AS i) DELETE FROM t USING b WHERE t.i = b.i RETURNING b.* -> 101
+A: WITH b AS (SELECT 2 AS i) MERGE INTO t USING b ON t.i = b.i WHEN MATCHED THEN UPDATE SET i = b.i + 200 WHEN NOT MATCHED THEN INSERT VALUES (b.i)
+A: WITH b AS (SELECT 1 AS i) UPDATE t SET i = b.nocol FROM b -> ERROR:  column b.nocol does not exist at character 44
+A: PREPARE p(int) AS WITH b AS (SELECT $1 AS i) INSERT INTO t SELECT i FROM b RETURNING i
+A: EXECUTE p(50) -> 50
+A: EXECUTE p(51) -> 51
+A: CREATE TABLE b (z text)
+A: EXECUTE p(52) -> 52
+A: SELECT * FROM t ORDER BY i -> 3 | 10 | 11 | 12 | 21 | 31 | 32 | 34 | 50 | 51 | 52 | 202
+A: SELECT * FROM tx ORDER BY s -> (1,2) | {"i":1,"j":2}
+A: SELECT relname FROM pg_class WHERE relname LIKE '%cte%' OR relname LIKE '%shadow%' -> pg_shadow | character_sets | collation_character_set_applicability
+F: (relations) -> public.b:r public.log:r public.t:r public.tx:r
+
+## nm2 one session: a WITH query named like a temporary table, a view, a system catalog, its own target, the internal name
+C: CREATE TABLE t (i int); CREATE VIEW v AS SELECT 7 AS q; CREATE SCHEMA s2; CREATE TABLE s2.b (k int); INSERT INTO s2.b VALUES (8)
+A: CREATE TEMP TABLE b (x int); INSERT INTO b VALUES (9)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b RETURNING i -> 1
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT x FROM pg_temp.b RETURNING i -> 9
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT k FROM s2.b RETURNING i -> 8
+A: WITH v AS (SELECT 2 AS i) INSERT INTO t SELECT i FROM v RETURNING i -> 2
+A: WITH v AS (SELECT 2 AS i) INSERT INTO t SELECT q FROM public.v RETURNING i -> 7
+A: WITH pg_class AS (SELECT 3 AS i) INSERT INTO t SELECT i FROM pg_class RETURNING i -> 3
+A: WITH pg_class AS (SELECT 3 AS i) INSERT INTO t SELECT count(*) FROM pg_catalog.pg_class WHERE relname = 't' RETURNING i -> 1
+A: WITH t AS (SELECT 4 AS i) INSERT INTO t SELECT i FROM t RETURNING i -> 4
+A: WITH "__cte_shadow_b" AS (SELECT 5 AS i), b AS (SELECT 6 AS i) INSERT INTO t SELECT b.i + s.i FROM b, "__cte_shadow_b" s RETURNING i -> 11
+A: CREATE TABLE "__cte_shadow_b" (i int)
+A: WITH b AS (SELECT 6 AS i) INSERT INTO t SELECT b.i FROM b RETURNING i -> 6
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 60 AS i) INSERT INTO t SELECT i FROM b RETURNING i -> 60
+A: SELECT * FROM b -> 9
+A: COMMIT
+A: SELECT * FROM b -> 9
+A: SELECT * FROM t ORDER BY i -> 1 | 1 | 2 | 3 | 4 | 6 | 7 | 8 | 9 | 11 | 60
+F: (relations) -> public.__cte_shadow_b:r public.t:r public.v:v public.y:r s2.b:r
+
+## nm5 one session, no b: the statements of nm1 that differed, not renamed on develop
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (1), (101); CREATE TABLE log (n int)
+A: WITH b AS (SELECT 1 AS i), b AS (SELECT 2 AS i) INSERT INTO t SELECT i FROM b -> ERROR:  WITH query name "b" specified more than once at character 28
+A: WITH b AS (SELECT 30 AS i) INSERT INTO t SELECT (WITH b AS (SELECT 31 AS i) SELECT i FROM b) RETURNING i -> 31
+A: WITH b AS (SELECT 1 AS i) UPDATE t SET i = b.i + 100 FROM b WHERE t.i = b.i RETURNING b.i, t.i, b -> 1|101|(1)
+A: WITH b AS (SELECT 101 AS i) DELETE FROM t USING b WHERE t.i = b.i RETURNING b.* -> 101 | 101
+A: WITH b AS (SELECT 1 AS i) UPDATE t SET i = b.nocol FROM b -> ERROR:  column b.nocol does not exist at character 44
+A: EXPLAIN (COSTS OFF) WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b -> Insert on t |   ->  Seq Scan on b
+A: SELECT * FROM t ORDER BY i -> 31
+F: (relations) -> public.log:r public.t:r
+
+## nm6 one session, a committed b, the UPDATE and DELETE forms alone
+C: CREATE TABLE b (x int, y int); CREATE TABLE t (i int); INSERT INTO t VALUES (1), (101), (5)
+A: WITH b AS (SELECT 1 AS i) UPDATE t SET i = b.i + 100 FROM b WHERE t.i = b.i RETURNING t.i -> 101
+A: WITH b AS (SELECT 5 AS i) UPDATE t SET i = b.i + 100 FROM b WHERE t.i = b.i RETURNING b.i -> 5
+A: WITH b AS (SELECT 101 AS i) DELETE FROM t USING b WHERE t.i = b.i RETURNING b.* -> 101 | 101
+A: WITH b AS (SELECT 101 AS i) DELETE FROM t USING b WHERE t.i = b.i RETURNING t.i
+A: SELECT * FROM t ORDER BY i -> 105
+F: (relations) -> public.b:r public.t:r
+
+## dup1 two WITH queries of one name, no table of the name
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (5)
+A: WITH b AS (INSERT INTO t VALUES (1) RETURNING i), b AS (SELECT 2 AS i) SELECT * FROM b -> ERROR:  WITH query name "b" specified more than once at character 51
+A: WITH b AS (SELECT 5 AS i), b AS (SELECT 2 AS i) UPDATE t SET i = 6 FROM b WHERE t.i = b.i -> ERROR:  WITH query name "b" specified more than once at character 28
+A: WITH b AS (SELECT 5 AS i), b AS (SELECT 2 AS i) DELETE FROM t USING b WHERE t.i = b.i -> ERROR:  WITH query name "b" specified more than once at character 28
+A: WITH b AS (SELECT 5 AS i), b AS (SELECT 2 AS i) MERGE INTO t USING b ON t.i = b.i WHEN MATCHED THEN DELETE -> ERROR:  WITH query name "b" specified more than once at character 28
+A: SELECT * FROM t ORDER BY i -> 5
+F: (relations) -> public.t:r
+
+## dup2 the same with a table b
+C: CREATE TABLE b (x int); CREATE TABLE t (i int); INSERT INTO t VALUES (5)
+A: WITH b AS (INSERT INTO t VALUES (1) RETURNING i), b AS (SELECT 2 AS i) SELECT * FROM b -> ERROR:  WITH query name "b" specified more than once at character 51
+A: WITH b AS (SELECT 5 AS i), b AS (SELECT 2 AS i) UPDATE t SET i = 6 FROM b WHERE t.i = b.i -> ERROR:  WITH query name "b" specified more than once at character 28
+A: WITH b AS (SELECT 5 AS i), b AS (SELECT 2 AS i) DELETE FROM t USING b WHERE t.i = b.i -> ERROR:  WITH query name "b" specified more than once at character 28
+A: WITH b AS (SELECT 5 AS i), b AS (SELECT 2 AS i) MERGE INTO t USING b ON t.i = b.i WHEN MATCHED THEN DELETE -> ERROR:  WITH query name "b" specified more than once at character 28
+A: SELECT * FROM t ORDER BY i -> 5
+F: (relations) -> public.b:r public.t:r
+
+## readinplace a WITH query beside one that writes, by every way it reads it, with a table of the name
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE b (i int); INSERT INTO b VALUES (31)
+A: WITH a AS (DELETE FROM m WHERE i IN (SELECT i FROM b) RETURNING i), b AS (SELECT 30 AS i) SELECT i FROM a -> 31
+A: WITH b AS (SELECT 1 AS d), c AS (UPDATE m SET i = i + d FROM b RETURNING m.i, d) SELECT * FROM c -> 31|1
+A: WITH b AS (SELECT 1 AS d), c AS (INSERT INTO m SELECT d + 1 FROM b RETURNING m.i, (SELECT d FROM b)) SELECT * FROM c -> 2|1
+A: WITH b AS (SELECT 9 AS i), c AS (MERGE INTO m USING b ON m.i = b.i WHEN NOT MATCHED THEN INSERT VALUES ((SELECT i FROM b)) RETURNING m.i) SELECT * FROM c -> 9
+A: WITH b AS (SELECT 8 AS i), c AS (WITH b AS (SELECT 7 AS i) INSERT INTO m VALUES ((SELECT i FROM b)) RETURNING m.i) SELECT * FROM c -> 7
+A: WITH b AS (SELECT 1/0 AS d), c AS (DELETE FROM m WHERE EXISTS (SELECT * FROM b) AND i < 9 RETURNING m.i) SELECT * FROM c ORDER BY i -> 2 | 7
+A: WITH b AS NOT MATERIALIZED (SELECT 9 AS i), c AS (MERGE INTO m USING b ON m.i = b.i WHEN MATCHED THEN DELETE RETURNING m.i) SELECT x.i FROM (SELECT (SELECT i FROM b) AS i) x -> 9
+A: WITH b AS NOT MATERIALIZED (SELECT 5 AS i), c AS (INSERT INTO m SELECT i FROM b RETURNING i) SELECT 0 AS i UNION ALL SELECT (SELECT i FROM b) -> 0 | 5
+A: WITH b AS (SELECT 1/0 AS x FROM (VALUES (1)) v(i) WINDOW w AS (ORDER BY (WITH b AS (SELECT 1 AS i) SELECT i FROM b))), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH b AS (SELECT 1/0 AS x FROM (VALUES (1)) v(i) WINDOW w AS (ORDER BY (SELECT i FROM b))), d AS (DELETE FROM m WHERE i = 6 RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH RECURSIVE b AS (SELECT 1 AS x FROM (VALUES (1)) v(i) WINDOW w AS (ORDER BY (SELECT i FROM b))), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> ERROR:  WITH RECURSIVE "b" body must be a UNION of an anchor and a recursive term
+F: (relations) -> public.b:r public.m:r
+F: SELECT * FROM m ORDER BY i -> 5 | 31
+
+## readsitself a WITH query of a RECURSIVE list that reads itself where only a WINDOW shows it, without a table of the name; PostgreSQL refuses it in other words (42P19)
+C: CREATE TABLE m (i int)
+A: WITH RECURSIVE b AS (SELECT 1 AS x FROM (VALUES (1)) v(i) WINDOW w AS (ORDER BY (SELECT i FROM b))), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> ERROR:  WITH RECURSIVE "b" body must be a UNION of an anchor and a recursive term
+F: (relations) -> public.m:r
+F: SELECT * FROM m ORDER BY i -> (ok)
+
+## namesamong a WITH query beside one that writes, where another query or table is read by its name or by the name in another case; with a table of the name
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE "B" (i int); INSERT INTO "B" VALUES (6); CREATE TABLE b (i int); INSERT INTO b VALUES (31)
+A: WITH b AS (SELECT 1/0 AS x), d AS (INSERT INTO m WITH b AS (SELECT 9 AS i) SELECT i FROM b RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 9
+A: WITH b AS (SELECT 1/0 AS x), d AS (WITH b AS (SELECT 8 AS i) INSERT INTO m SELECT i FROM b RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 8
+A: WITH b AS (SELECT 1/0 AS x), d AS (INSERT INTO m SELECT i FROM "B" RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH RECURSIVE b AS (SELECT 1/0 AS x FROM (VALUES (1)) v(i) WINDOW w AS (ORDER BY (SELECT i FROM "B"))), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH RECURSIVE b AS (SELECT 1/0 AS x FROM (VALUES (1)) v(i) WINDOW w AS (ORDER BY (WITH RECURSIVE a AS (SELECT i FROM b), b AS (SELECT 1 AS i) SELECT i FROM a))), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH d AS (INSERT INTO m SELECT i FROM "B" RETURNING i), b AS (SELECT 1/0 AS x) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH b AS (SELECT 1/0 AS x), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT q.i FROM "B" q, d -> 6
+A: WITH b AS (SELECT 2 AS i), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT q.i FROM "B" q, d -> 6
+A: WITH RECURSIVE a AS (SELECT i FROM b), b AS (SELECT 31 AS i), d AS (INSERT INTO m VALUES (1) RETURNING i) SELECT a.i, d.i FROM a, d -> 31|1
+F: (relations) -> public.B:r public.b:r public.m:r
+F: SELECT * FROM m ORDER BY i -> 1 | 6 | 6 | 6 | 6 | 6 | 6 | 8 | 9 | 30 | 31
+
+## namesamongnone the same without a table of the name, and without the nested RECURSIVE list, which SPG refuses there
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE "B" (i int); INSERT INTO "B" VALUES (6)
+A: WITH b AS (SELECT 1/0 AS x), d AS (INSERT INTO m WITH b AS (SELECT 9 AS i) SELECT i FROM b RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 9
+A: WITH b AS (SELECT 1/0 AS x), d AS (WITH b AS (SELECT 8 AS i) INSERT INTO m SELECT i FROM b RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 8
+A: WITH b AS (SELECT 1/0 AS x), d AS (INSERT INTO m SELECT i FROM "B" RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH RECURSIVE b AS (SELECT 1/0 AS x FROM (VALUES (1)) v(i) WINDOW w AS (ORDER BY (SELECT i FROM "B"))), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH d AS (INSERT INTO m SELECT i FROM "B" RETURNING i), b AS (SELECT 1/0 AS x) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+A: WITH b AS (SELECT 1/0 AS x), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT q.i FROM "B" q, d -> 6
+A: WITH b AS (SELECT 2 AS i), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT q.i FROM "B" q, d -> 6
+A: WITH RECURSIVE a AS (SELECT i FROM b), b AS (SELECT 31 AS i), d AS (INSERT INTO m VALUES (1) RETURNING i) SELECT a.i, d.i FROM a, d -> 31|1
+F: (relations) -> public.B:r public.m:r
+F: SELECT * FROM m ORDER BY i -> 1 | 6 | 6 | 6 | 6 | 6 | 8 | 9 | 30 | 31
+
+## namesmerge the same beside a MERGE that has a list of its own, or the table as its source
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE "B" (i int); INSERT INTO "B" VALUES (6); CREATE TABLE b (i int); INSERT INTO b VALUES (31)
+A: WITH b AS (SELECT 1/0 AS x), d AS (WITH b AS (SELECT 8 AS i) MERGE INTO m USING b ON m.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (8) RETURNING m.i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 8
+A: WITH b AS (SELECT 1/0 AS x), d AS (MERGE INTO m USING "B" ON m.i = "B".i WHEN NOT MATCHED THEN INSERT VALUES (6) RETURNING m.i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> 6
+F: (relations) -> public.B:r public.b:r public.m:r
+F: SELECT * FROM m ORDER BY i -> 6 | 8 | 30 | 31
+
+## namesequal as many references that mean the query as places it would be read in place at, and not the same ones; and the same ones, behind it in the list
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE "B" (i int); INSERT INTO "B" VALUES (6); CREATE TABLE b (i int); INSERT INTO b VALUES (31)
+A: WITH b AS (SELECT 5 AS i), c AS (WITH b AS (SELECT 7 AS i) INSERT INTO m VALUES ((SELECT i FROM b)) RETURNING i), d AS (INSERT INTO m SELECT i FROM b RETURNING i) SELECT (SELECT i FROM c) AS c, (SELECT i FROM d) AS d -> 7|5
+A: WITH b AS (SELECT 5 AS i), d AS (INSERT INTO m SELECT i FROM b RETURNING i) SELECT d.i, "B".i FROM d, "B" -> 5|6
+A: WITH b AS NOT MATERIALIZED (SELECT 1/0 AS x), c AS (SELECT 1 AS i WHERE EXISTS (SELECT 1 FROM b)), d AS (WITH b AS (SELECT 7 AS i) INSERT INTO m SELECT i FROM b RETURNING i) SELECT (SELECT i FROM c) AS c, (SELECT i FROM d) AS d -> 1|7
+A: WITH b AS (SELECT 1/0 AS x), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT d.i, "B".i FROM d, "B" -> 6|6
+A: WITH b AS NOT MATERIALIZED (SELECT 1/0 AS x), d AS (INSERT INTO m VALUES (6) RETURNING i) SELECT "B".i FROM d, "B" WHERE EXISTS (SELECT 1 FROM b) -> 6
+F: (relations) -> public.B:r public.b:r public.m:r
+F: SELECT * FROM m ORDER BY i -> 5 | 5 | 6 | 6 | 7 | 7 | 30 | 31
+
+## namesahead a nested RECURSIVE list that reads a later query of its own, beside a query of the name; PostgreSQL writes 7
+C: CREATE TABLE m (i int); CREATE TABLE b (i int); INSERT INTO b VALUES (31)
+A: WITH b AS (SELECT 5 AS i), d AS (INSERT INTO m WITH RECURSIVE a AS (SELECT i FROM b), b AS (SELECT 7 AS i) SELECT i FROM a RETURNING i) SELECT i FROM d WHERE EXISTS (SELECT 1 FROM b) -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+F: (relations) -> public.b:r public.m:r
+F: SELECT * FROM m ORDER BY i -> (ok)
+
+## namescaptured a query whose body reads a table, read where a WITH list has a query of the table's name; and a RECURSIVE list's query that does not read itself
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (30); CREATE TABLE z (i int); INSERT INTO z VALUES (12); CREATE TABLE b (i int); INSERT INTO b VALUES (31)
+A: WITH b AS (SELECT i FROM z), d AS (WITH z AS (SELECT 100 AS i) INSERT INTO m VALUES ((SELECT i FROM b)) RETURNING i) SELECT i FROM d -> 12
+A: WITH b AS (SELECT i FROM z), d AS (UPDATE m SET i = (WITH z AS (SELECT 100 AS i) SELECT i FROM b) WHERE i = 30 RETURNING i) SELECT i FROM d -> 12
+A: WITH RECURSIVE b AS (SELECT i FROM z), d AS (WITH z AS (SELECT 100 AS i) INSERT INTO m SELECT i + 1 FROM b RETURNING i) SELECT i FROM d -> 13
+A: WITH RECURSIVE b AS (SELECT 5 AS i), d AS (INSERT INTO m SELECT i FROM b RETURNING i), e AS (INSERT INTO m SELECT i + 1 FROM b RETURNING i) SELECT d.i AS d, e.i AS e FROM d, e -> 5|6
+F: (relations) -> public.b:r public.m:r public.z:r
+F: SELECT * FROM m ORDER BY i -> 5 | 6 | 12 | 12 | 13
+
+## namesunread a query only an unread one of a writing query's own list reads does not run
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (4); CREATE TABLE m (i int)
+A: WITH b AS (SELECT 1/0 AS i), d AS (WITH x AS (SELECT i FROM b), b AS (SELECT 9 AS i) INSERT INTO m SELECT i FROM public.b RETURNING i) SELECT i FROM d ORDER BY i -> 4
+A: WITH b AS NOT MATERIALIZED (SELECT 1/0 AS i), d AS (WITH x AS (SELECT i FROM b), b AS (SELECT 9 AS i) INSERT INTO m SELECT i FROM b RETURNING i) SELECT i, (SELECT count(*) FROM b) AS n FROM d -> 9|1
+A: WITH b AS (SELECT 1/0 AS i), d AS (WITH x AS (SELECT i FROM b), b AS (SELECT 9 AS i) INSERT INTO m SELECT i FROM b RETURNING i) SELECT i FROM d ORDER BY i -> 9
+A: WITH b AS (SELECT 1/0 AS i), d AS (WITH x AS (SELECT i FROM b) INSERT INTO m SELECT i FROM public.b RETURNING i) SELECT i FROM d ORDER BY i -> 4
+A: WITH b AS (SELECT 1/0 AS i), d AS (WITH x AS (SELECT i FROM b), y AS (SELECT 9 AS i) INSERT INTO m SELECT i FROM y RETURNING i) SELECT i FROM d ORDER BY i -> 9
+A: WITH b AS (SELECT 8 AS i), d AS (WITH x AS (SELECT i FROM b), y AS (SELECT i FROM x) INSERT INTO m SELECT i FROM y RETURNING i) SELECT i FROM d ORDER BY i -> 8
+A: WITH b AS (SELECT 1/0 AS i), d AS (WITH x AS (SELECT i FROM b), b AS (SELECT 9 AS i) DELETE FROM m USING public.b r WHERE m.i > r.i RETURNING m.i) SELECT i FROM d ORDER BY i -> 8 | 9 | 9 | 9
+F: (relations) -> public.b:r public.m:r
+F: SELECT * FROM m ORDER BY i -> 4 | 4
+
+## dupdepth a name given twice in one list, not in two
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (1)
+A: WITH b AS (WITH b AS (SELECT 1 AS i) SELECT i FROM b), b AS (SELECT 2 AS i) INSERT INTO t SELECT i FROM b -> ERROR:  WITH query name "b" specified more than once at character 56
+A: WITH a AS (SELECT 1, abs(2) AS b), b (i) AS (SELECT 1), "b" AS MATERIALIZED (SELECT 2 AS i) INSERT INTO t SELECT i FROM b -> ERROR:  WITH query name "b" specified more than once at character 57
+A: WITH b AS (SELECT 2 AS i) INSERT INTO t WITH b AS (SELECT 3 AS i) SELECT i FROM b RETURNING i -> 3
+F: (relations) -> public.t:r
+F: SELECT * FROM t ORDER BY i -> 1 | 3

@@ -45,7 +45,8 @@ fn from_items(
         .filter(|t| !t.name.starts_with("__spg_view_"))
         .map(|t| {
             let bare = spg_sql::namespace::bare_of(&t.name);
-            let cte = s.ctes.iter().any(|c| c.name == t.name);
+            let cte = s.ctes.iter().any(|c| c.name == t.name)
+                || spg_sql::namespace::is_statement_name(&t.name);
             let written = (t.names_a_relation() && !cte).then(|| {
                 if t.qualified && !spg_sql::namespace::is_qualified(&t.name) {
                     // `public.t`, whose key leaves the schema out

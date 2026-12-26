@@ -384,6 +384,9 @@ fn classify(e: &EngineError) -> (alloc::borrow::Cow<'static, str>, String) {
             || msg.ends_with("cannot be set after connection start"))
     {
         "55P02"
+    } else if matches!(e, EngineError::Storage(s) if matches!(s, spg_storage::StorageError::InvalidName { .. }))
+    {
+        "42602"
     } else if msg.contains("\" specified more than once") {
         "42701"
     } else if (msg.contains("function \"") && msg.contains("\" does not exist"))

@@ -29,15 +29,16 @@ pub(crate) use names::refuse_missing_names;
 use outputs::drop_unread_outputs;
 pub(crate) use using::refuse_bad_using;
 
-/// Simplify each EXISTS subquery of a SELECT, UPDATE or DELETE.
-fn simplify(cat: &Catalog, stmt: &mut Statement) {
+/// Simplify each EXISTS subquery of a SELECT, UPDATE or DELETE. A `mysql`
+/// session compares relation names in any case.
+fn simplify(cat: &Catalog, stmt: &mut Statement, mysql: bool) {
     let mut each = |e: &mut Expr| {
         walk(cat, e);
         Ok(())
     };
     let _ = match stmt {
         Statement::Select(s) => {
-            inline_ctes::inline_ctes(cat, s);
+            inline_ctes::inline_ctes(cat, s, mysql);
             drop_unread_ctes(cat, s);
             drop_unread_outputs(cat, s);
             crate::substitute::walk_select_exprs_mut(s, &mut each)

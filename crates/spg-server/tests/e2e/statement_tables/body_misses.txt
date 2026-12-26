@@ -1,0 +1,100 @@
+## withinnerlock WITH query named b, the body truncates b
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); TRUNCATE b; INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=: -> ERROR:  relation "b" does not exist
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> ERROR:  current transaction is aborted, commands ignored until end of transaction block
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t
+F: SELECT * FROM log
+
+## withinnerlockplace WITH query named b, the body truncates b, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); TRUNCATE b; INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=: -> ERROR:  relation "b" does not exist
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> ERROR:  current transaction is aborted, commands ignored until end of transaction block
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t
+F: SELECT * FROM log
+
+## withinnerlockmode WITH query named b, the body locks b
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); LOCK TABLE b IN ACCESS EXCLUSIVE MODE; INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=: -> ERROR:  relation "b" does not exist
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> ERROR:  current transaction is aborted, commands ignored until end of transaction block
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t
+F: SELECT * FROM log
+
+## withinnerlockmodeplace WITH query named b, the body locks b, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); LOCK TABLE b IN ACCESS EXCLUSIVE MODE; INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=: -> ERROR:  relation "b" does not exist
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> ERROR:  current transaction is aborted, commands ignored until end of transaction block
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t
+F: SELECT * FROM log
+
+## withinnerindex WITH query named b, the body makes an index on b
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); CREATE INDEX bi ON b (x); INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=: -> ERROR:  relation "b" does not exist
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> ERROR:  current transaction is aborted, commands ignored until end of transaction block
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t
+F: SELECT * FROM log
+F: SELECT indexrelid::regclass, indrelid::regclass FROM pg_index WHERE indexrelid = 'bi'::regclass -> ERROR:  relation "bi" does not exist at character 82
+
+## withinnerindexplace WITH query named b, the body makes an index on b, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); CREATE INDEX bi ON b (x); INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=: -> ERROR:  relation "b" does not exist
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> ERROR:  current transaction is aborted, commands ignored until end of transaction block
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t
+F: SELECT * FROM log
+F: SELECT indexrelid::regclass, indrelid::regclass FROM pg_index WHERE indexrelid = 'bi'::regclass -> ERROR:  relation "bi" does not exist at character 82

@@ -4437,18 +4437,8 @@ impl TableRef {
                 }
             }
         }
-        if let Some(jt) = json_table {
-            let JsonTable {
-                doc,
-                row_path: _,
-                columns: _,
-                passing,
-                on_error: _,
-            } = jt.as_mut();
-            visit(FromSlot::Expr(doc))?;
-            for (_, e) in passing.iter_mut() {
-                visit(FromSlot::Expr(e))?;
-            }
+        for e in json_table.iter_mut().flat_map(|j| j.exprs_mut()) {
+            visit(FromSlot::Expr(e))?;
         }
         for e in xml_table.iter_mut().flat_map(|x| x.exprs_mut()) {
             visit(FromSlot::Expr(e))?;
@@ -4520,18 +4510,8 @@ impl TableRef {
                 }
             }
         }
-        if let Some(jt) = json_table {
-            let JsonTable {
-                doc,
-                row_path: _,
-                columns: _,
-                passing,
-                on_error: _,
-            } = jt.as_ref();
-            visit(FromSlotRef::Expr(doc))?;
-            for (_, e) in passing {
-                visit(FromSlotRef::Expr(e))?;
-            }
+        for e in json_table.iter().flat_map(|j| j.exprs()) {
+            visit(FromSlotRef::Expr(e))?;
         }
         for e in xml_table.iter().flat_map(|x| x.exprs()) {
             visit(FromSlotRef::Expr(e))?;

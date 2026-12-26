@@ -9,12 +9,11 @@ use core::mem::take;
 
 use spg_sql::ast::{Cte, CteBody, LimitExpr};
 use spg_storage::persistent::PersistentVec;
+use spg_storage::shadowing::MadeIn;
 use spg_storage::{Catalog, ColumnSchema, Row, Table, TableSchema, Value};
 
+use crate::dml::statement_names::{is_transition, transition};
 use crate::{Engine, EngineError};
-
-/// The name every held table's starts with.
-const HELD: &str = "__spg_transition_";
 
 /// The rows a CTE over a held table reads, the held table's own.
 pub(crate) struct HeldRows {
@@ -29,7 +28,7 @@ impl HeldRows {
     pub(crate) fn of(cat: &Catalog, cte: &Cte) -> Option<Self> {
         let from = cte.body.as_select()?.from.as_ref()?;
         let name = from.primary.name.as_str();
-        let held = (name.starts_with(HELD)).then(|| cat.get(name)).flatten()?;
+        let held = is_transition(name).then(|| cat.get(name)).flatten()?;
         let trigger = super::cte(&cte.name, name).ok()?;
         if trigger != *cte || !cat.is_statement_table(&held.schema().name) {
             return None;
@@ -67,7 +66,10 @@ impl Engine {
     ) -> Result<String, EngineError> {
         let slot = self.resolved_session_slot().map_or(0, |s| s + 1);
         let side = if old { "old" } else { "new" };
-        let held = alloc::format!("{HELD}{slot}_{at}_{}_{side}", event.to_ascii_lowercase());
+        let held = transition(&alloc::format!(
+            "{slot}_{at}_{}_{side}",
+            event.to_ascii_lowercase()
+        ));
         if self.sess().transitions[at].held.contains(&held) {
             return Ok(held);
         }
@@ -101,7 +103,7 @@ impl Engine {
             _ => Vec::new(),
         };
         let cat = self.active_catalog_mut();
-        cat.create_statement_table(TableSchema::new(held.clone(), columns))
+        cat.create_statement_table(TableSchema::new(held.clone(), columns), MadeIn::Written)
             .map_err(EngineError::Storage)?;
         let t = cat
             .get_mut(&held)

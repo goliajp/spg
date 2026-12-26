@@ -17,19 +17,7 @@ impl Catalog {
         self.create_table_in(schema, false)
     }
 
-    /// A table that lives for one statement — a CTE's rows, a catalog
-    /// view materialised for a query. It takes a number from the
-    /// process's own counter, not the catalog's: the statement is not
-    /// replayed as SQL on recovery, so a number taken from the catalog
-    /// would move every number handed out after it.
-    ///
-    /// Keyed inside the session's database, where the name resolves.
-    pub fn create_statement_table(&mut self, mut schema: TableSchema) -> Result<(), StorageError> {
-        schema.name = self.in_this_database(&schema.name).into_owned();
-        self.create_table_in(schema, true)
-    }
-
-    fn create_table_in(
+    pub(crate) fn create_table_in(
         &mut self,
         schema: TableSchema,
         transient: bool,

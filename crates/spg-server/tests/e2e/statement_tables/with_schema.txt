@@ -1,0 +1,220 @@
+## sel a written public.b and the WITH query b, statement sel
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) SELECT i FROM public.b -> 99
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## ins a written public.b and the WITH query b, statement ins
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM public.b -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 99
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## insb a written public.b and the WITH query b, statement insb
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) INSERT INTO t SELECT x.i + y.i FROM public.b x, b y -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 130
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## insout a written public.b and the WITH query b, statement insout
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: INSERT INTO t WITH b AS (SELECT 31 AS i) SELECT i FROM public.b -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 99
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## upd a written public.b and the WITH query b, statement upd
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) UPDATE t2 SET k = b.i FROM public.b -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:99,99:99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## updsub a written public.b and the WITH query b, statement updsub
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) UPDATE t2 SET k = (SELECT i FROM public.b) -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:99,99:99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## del a written public.b and the WITH query b, statement del
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) DELETE FROM t2 USING public.b WHERE t2.i = b.i -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## delsub a written public.b and the WITH query b, statement delsub
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) DELETE FROM t2 WHERE i IN (SELECT i FROM public.b) -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## ret a written public.b and the WITH query b, statement ret
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) INSERT INTO t VALUES (1) RETURNING (SELECT i FROM public.b) -> 99
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 1
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## mergesub a written public.b and the WITH query b, statement mergesub
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING (SELECT i FROM public.b) s ON t.i = s.i WHEN NOT MATCHED THEN INSERT VALUES (s.i) -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 99
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## mergebare a written public.b and the WITH query b, statement mergebare
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING b ON t.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i) -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 31
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## mergeval a written public.b and the WITH query b, statement mergeval
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING (VALUES (1)) s(i) ON t.i = s.i WHEN NOT MATCHED THEN INSERT VALUES ((SELECT i FROM public.b)) -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 99
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## intopub a written public.b and the WITH query b, statement intopub
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) INSERT INTO public.b SELECT i FROM b -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 31,99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## intobare a written public.b and the WITH query b, statement intobare
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) INSERT INTO b SELECT i FROM b -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 31,99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## updbare a written public.b and the WITH query b, statement updbare
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) UPDATE b SET i = 5 -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 5
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## delbare a written public.b and the WITH query b, statement delbare
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) DELETE FROM b -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## mergeinto a written public.b and the WITH query b, statement mergeinto
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) MERGE INTO b USING b s ON b.i = s.i WHEN NOT MATCHED THEN INSERT VALUES (s.i) -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 31,99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## onconf a written public.b and the WITH query b, statement onconf
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH b AS (SELECT 31 AS i) INSERT INTO u VALUES (1) ON CONFLICT (i) DO UPDATE SET i = (SELECT i FROM public.b) -> (ok)
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 99
+
+## usingwrite a written public.b and the WITH query b, statement usingwrite
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE TABLE t2 (i int, k int); INSERT INTO t2 VALUES (31), (99); CREATE TABLE u (i int PRIMARY KEY); INSERT INTO u VALUES (1) -> (ok)
+B: WITH w AS (WITH b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM public.b RETURNING i) SELECT i FROM w -> 99
+F: (relations) -> public.b:r public.t:r public.t2:r public.u:r public.u_pkey:i
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 99
+F: SELECT string_agg(i||':'||coalesce(k,0), ',' ORDER BY i) FROM t2 -> 31:0,99:0
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM u -> 1
+
+## mergepublic a MERGE USING public.b under WITH b
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int) -> (ok)
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING public.b ON t.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i) -> (ok)
+F: (relations) -> public.b:r public.t:r
+F: SELECT string_agg(i::text, ',') FROM t -> 99
+
+## mergeforms the same with an alias, in a WITH query, with a query above it, into a partitioned table, from a view, with no relation of the name
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); INSERT INTO t VALUES (31); CREATE VIEW v AS SELECT 77 AS i; CREATE TABLE p (i int) PARTITION BY RANGE (i); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (50); CREATE TABLE p2 PARTITION OF p FOR VALUES FROM (50) TO (200); INSERT INTO p VALUES (1), (99) -> (ok)
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING public.b x ON t.i = x.i WHEN NOT MATCHED THEN INSERT VALUES (x.i) RETURNING x.i, t.i -> 99|99
+B: WITH b AS (SELECT 31 AS i), c AS (MERGE INTO t USING public.b ON t.i = b.i WHEN MATCHED THEN UPDATE SET i = b.i + 1 RETURNING b.i, t.i AS j) SELECT * FROM c -> 99|100
+B: WITH b AS (SELECT 31 AS i), c AS (WITH a AS (SELECT 1 AS i) MERGE INTO t USING public.b ON t.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i) RETURNING b.i) SELECT * FROM c -> 99
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING public.b ON t.i = b.i AND b.i > (SELECT i FROM b) WHEN MATCHED THEN DELETE RETURNING b.i -> 99
+B: WITH b AS (SELECT 31 AS i) MERGE INTO p USING public.b ON p.i = b.i WHEN MATCHED THEN UPDATE SET i = 2 WHEN NOT MATCHED THEN INSERT VALUES (3) RETURNING b.i, p.i -> 99|2
+B: WITH b AS (SELECT 31 AS i) MERGE INTO p USING public.b ON p.i = b.i WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN INSERT VALUES (b.i + 1) RETURNING b.i, p.i -> 99|100
+B: WITH v AS (SELECT 31 AS i) MERGE INTO t USING public.v ON t.i = v.i WHEN NOT MATCHED THEN INSERT VALUES (v.i) RETURNING v.i, t.i -> 77|77
+B: WITH nosuch AS (SELECT 31 AS i) MERGE INTO t USING public.nosuch ON t.i = nosuch.i WHEN NOT MATCHED THEN INSERT VALUES (nosuch.i) -> ERROR:  relation "public.nosuch" does not exist at character 52
+F: (relations) -> public.b:r public.p:p public.p1:r public.p2:r public.t:r public.v:v
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 31,77,100
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM p -> 1,2,100
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM b -> 99
+
+## mergebody the same in the body of a function, of either language, and on a path that finds another b first
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE TABLE t (i int); CREATE SCHEMA s2; CREATE TABLE s2.b (i int); INSERT INTO s2.b VALUES (55) -> (ok)
+C: CREATE FUNCTION fp() RETURNS int LANGUAGE plpgsql AS $$ BEGIN WITH b AS (SELECT 31 AS i) MERGE INTO t USING public.b ON t.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i); RETURN 1; END $$ -> (ok)
+C: CREATE FUNCTION fs() RETURNS int LANGUAGE sql AS $$ WITH b AS (SELECT 31 AS i) MERGE INTO t USING public.b ON t.i = b.i WHEN MATCHED THEN UPDATE SET i = b.i + 1; SELECT 1 $$ -> (ok)
+B: SELECT fp() -> 1
+B: SELECT fs() -> 1
+B: SET search_path = s2, public -> (ok)
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING public.b ON t.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i) RETURNING t.i -> 99
+B: WITH b AS (SELECT 31 AS i) MERGE INTO t USING s2.b ON t.i = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i) RETURNING t.i -> 55
+B: MERGE INTO t USING b ON t.i = b.i WHEN MATCHED THEN DELETE RETURNING t.i -> 55
+F: (relations) -> public.b:r public.t:r s2.b:r
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 99,100
+
+## column a column written with the schema of a table that has the name of a WITH query
+C: CREATE SCHEMA s2; CREATE TABLE s2.b (i int); INSERT INTO s2.b VALUES (7); CREATE TABLE t (i int) -> (ok)
+B: WITH b AS (SELECT s2.b.i + 1 AS i FROM s2.b) INSERT INTO t SELECT s2.b.i FROM s2.b -> (ok)
+B: WITH b AS (SELECT s2.b.i + 1 AS i FROM s2.b) INSERT INTO t SELECT s2.b.i * x.i FROM s2.b, b x -> (ok)
+B: WITH b AS (SELECT 2 AS i) UPDATE t SET i = s2.b.i + 1 FROM s2.b WHERE t.i = s2.b.i -> (ok)
+B: WITH b AS (SELECT 2 AS i), d AS (INSERT INTO t SELECT i FROM b RETURNING i) SELECT d.i + s2.b.i FROM d, s2.b -> 9
+F: (relations) -> public.t:r s2.b:r
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 2,8,56
+
+## twice the WITH query and a table of its name in one FROM, and a table of its name by a schema alone
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (99); CREATE SCHEMA s2; CREATE TABLE s2.b (i int); INSERT INTO s2.b VALUES (7); CREATE TABLE t (i int); INSERT INTO t VALUES (7), (99), (31)
+B: WITH b AS (SELECT 31 AS i) INSERT INTO t SELECT 1 FROM b, public.b -> ERROR:  table name "b" specified more than once
+B: WITH b AS (SELECT 31 AS i) UPDATE t SET i = b.i + 1 FROM s2.b WHERE t.i = b.i -> (ok)
+F: (relations) -> public.b:r public.t:r s2.b:r
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 8,31,99

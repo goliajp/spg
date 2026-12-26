@@ -42,7 +42,10 @@ impl Catalog {
         if let Some(n) = temp_slot_of(key) {
             return self.temp_slot_databases.get(&n).map(Option::as_deref) == Some(here);
         }
-        key.starts_with(Self::INTERNAL_NAME_MARKER) || spg_sql::namespace::database_of(key) == here
+        // a statement's own table is in no listing, in any database
+        !spg_sql::namespace::is_statement_name(key)
+            && (key.starts_with(Self::INTERNAL_NAME_MARKER)
+                || spg_sql::namespace::database_of(key) == here)
     }
 
     /// The key `pg_temp.x` (or the session's own `pg_temp_N.x`) stands for:
@@ -92,6 +95,15 @@ impl Catalog {
 pub fn shown_relname(key: &str) -> &str {
     let bare = spg_sql::namespace::relname(key);
     bare.strip_prefix(Catalog::TEMP_NAME_MARKER)
+        .and_then(|rest| rest.split_once("__"))
+        .map_or(bare, |(_, logical)| logical)
+}
+
+/// The name the relation stored under `key` was given, whole: its schema,
+/// its database and a temporary one's slot taken off.
+pub(crate) fn given_name(key: &str) -> &str {
+    let bare = spg_sql::namespace::bare_of(key);
+    (bare.strip_prefix(Catalog::TEMP_NAME_MARKER))
         .and_then(|rest| rest.split_once("__"))
         .map_or(bare, |(_, logical)| logical)
 }

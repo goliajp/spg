@@ -1,0 +1,184 @@
+## withonly the block runs on a copy, the other commits a table of the WITH query's name
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (5)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.t:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t ORDER BY i -> 1 | 5
+
+## withonlyupd the block runs on a copy, the other commits a table of the WITH query's name
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (5)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 5 AS i) UPDATE t SET i = b.i + 1 FROM b WHERE t.i = b.i
+B: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.t:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t ORDER BY i -> 6
+
+## withonlydel the block runs on a copy, the other commits a table of the WITH query's name
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (5)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 5 AS i) DELETE FROM t USING b WHERE t.i = b.i
+B: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.t:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t ORDER BY i
+
+## withonlymerge the block runs on a copy, the other commits a table of the WITH query's name
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (5)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 5 AS i) MERGE INTO t USING b ON t.i = b.i WHEN MATCHED THEN UPDATE SET i = 7
+B: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.t:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t ORDER BY i -> 7
+
+## transonly a transition table's name, on a copy
+C: CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO t VALUES (1)
+B: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM log -> 1
+
+## own__cte_shadow_b the other commits a table of an internal looking name
+C: CREATE TABLE b (x int); CREATE TABLE t (i int)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B: CREATE TABLE "__cte_shadow_b" (i int); INSERT INTO "__cte_shadow_b" VALUES (9)
+A: COMMIT
+F: (relations) -> public.__cte_shadow_b:r public.b:r public.t:r public.y:r
+F: SELECT * FROM "__cte_shadow_b" -> 9
+F: SELECT * FROM t -> 1
+
+## own__spg_stmt_with the other commits a table of an internal looking name
+C: CREATE TABLE b (x int); CREATE TABLE t (i int)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B: CREATE TABLE "__spg_stmt_with" (i int); INSERT INTO "__spg_stmt_with" VALUES (9)
+A: COMMIT
+F: (relations) -> public.__spg_stmt_with:r public.b:r public.t:r public.y:r
+F: SELECT * FROM "__spg_stmt_with" -> 9
+F: SELECT * FROM t -> 1
+
+## sel1 a SELECT over a WITH query that writes, on a copy; the other commits a table of its name
+C: CREATE TABLE t (i int)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH d AS (INSERT INTO t VALUES (1) RETURNING i) SELECT * FROM d -> 1
+B: CREATE TABLE d (i int); INSERT INTO d VALUES (9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'd' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.d:r public.t:r public.y:r
+F: SELECT * FROM d -> 9
+F: SELECT * FROM t -> 1
+
+## fm1 MERGE into a partitioned table, the other commits a table of the engine's own name
+C: CREATE TABLE p (k int, v int) PARTITION BY RANGE (k); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (100); CREATE TABLE s (k int); INSERT INTO s VALUES (1), (2)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: MERGE INTO p USING s ON p.k = s.k WHEN NOT MATCHED THEN INSERT VALUES (s.k, 0)
+B: CREATE TABLE "__spg_merge_unmatched" (i int); INSERT INTO "__spg_merge_unmatched" VALUES (9)
+A: COMMIT
+F: (relations) -> public.__spg_merge_unmatched:r public.p:p public.p1:r public.s:r public.y:r
+F: SELECT * FROM "__spg_merge_unmatched" -> 9
+F: SELECT * FROM p ORDER BY k -> 1|0 | 2|0
+
+## fm1place MERGE into a partitioned table, the other commits a table of the engine's own name
+C: CREATE TABLE p (k int, v int) PARTITION BY RANGE (k); CREATE TABLE p1 PARTITION OF p FOR VALUES FROM (0) TO (100); CREATE TABLE s (k int); INSERT INTO s VALUES (1), (2)
+A: BEGIN
+A: MERGE INTO p USING s ON p.k = s.k WHEN NOT MATCHED THEN INSERT VALUES (s.k, 0)
+B: CREATE TABLE "__spg_merge_unmatched" (i int); INSERT INTO "__spg_merge_unmatched" VALUES (9)
+A: COMMIT
+F: (relations) -> public.__spg_merge_unmatched:r public.p:p public.p1:r public.s:r
+F: SELECT * FROM "__spg_merge_unmatched" -> 9
+F: SELECT * FROM p ORDER BY k -> 1|0 | 2|0
+
+## fm2 a transition table, the other commits a table of the engine's own name
+C: CREATE TABLE u (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT i FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO u VALUES (5)
+B: CREATE TABLE "__spg_transition_1_0_insert_new" (i int); INSERT INTO "__spg_transition_1_0_insert_new" VALUES (9)
+A: COMMIT
+F: (relations) -> public.__spg_transition_1_0_insert_new:r public.log:r public.u:r public.y:r
+F: SELECT * FROM "__spg_transition_1_0_insert_new" -> 9
+F: SELECT * FROM log -> 5
+
+## fm2place a transition table, the other commits a table of the engine's own name
+C: CREATE TABLE u (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT i FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: INSERT INTO u VALUES (5)
+B: CREATE TABLE "__spg_transition_1_0_insert_new" (i int); INSERT INTO "__spg_transition_1_0_insert_new" VALUES (9)
+A: COMMIT
+F: (relations) -> public.__spg_transition_1_0_insert_new:r public.log:r public.u:r
+F: SELECT * FROM "__spg_transition_1_0_insert_new" -> 9
+F: SELECT * FROM log -> 5
+
+## withsp one session on a copy: a savepoint is rolled back to after a WITH statement, then another WITH statement
+C: CREATE TABLE x (i int)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: SAVEPOINT s
+A: WITH b AS (SELECT 1 AS i) INSERT INTO x SELECT i FROM b
+A: ROLLBACK TO s
+A: WITH b AS (SELECT 2 AS i) INSERT INTO x SELECT i FROM b
+A: WITH b AS (SELECT 1/0 AS i) INSERT INTO x SELECT i FROM b -> ERROR:  division by zero
+A: ROLLBACK TO s
+A: WITH b AS (SELECT 3 AS i) INSERT INTO x SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.x:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM x -> 3
+
+## withafter the other commits b before the WITH statement
+C: CREATE TABLE x (i int)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: SELECT count(*) FROM x -> 0
+B: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: WITH b AS (SELECT 1 AS i) INSERT INTO x SELECT i FROM b
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.x:r public.y:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM x -> 1
+
+## insertwith the WITH query inside an INSERT's query
+C: CREATE TABLE t (i int)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO t WITH b AS (SELECT 1 AS i) SELECT i FROM b
+B: CREATE TABLE b (i int); INSERT INTO b VALUES (9)
+A: COMMIT
+F: (relations) -> public.b:r public.t:r public.y:r
+F: SELECT * FROM b -> 9
+F: SELECT * FROM t -> 1

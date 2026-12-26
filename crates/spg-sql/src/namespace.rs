@@ -158,6 +158,31 @@ pub fn relname(name: &str) -> &str {
     bare.rsplit_once('.').map_or(bare, |(_, n)| n)
 }
 
+/// What the name of a table a statement makes for its own run starts with.
+/// No relation is given a name that does.
+const STATEMENT: &str = "__spg_\u{1}";
+
+/// The name of a table a statement makes for its own run: what it is for
+/// (`kind`) and the name it is read by.
+#[must_use]
+pub fn statement_name(kind: &str, name: &str) -> String {
+    alloc::format!("{STATEMENT}{kind}\u{1}{name}")
+}
+
+/// Whether `name` is a [`statement_name`], or could be taken for one.
+#[must_use]
+pub fn is_statement_name(name: &str) -> bool {
+    name.starts_with(STATEMENT)
+}
+
+/// The name a statement's table is read by, any other name as it is.
+#[must_use]
+pub fn read_by(name: &str) -> &str {
+    (name.strip_prefix(STATEMENT))
+        .and_then(|rest| rest.split_once('\u{1}'))
+        .map_or(name, |(_, n)| n)
+}
+
 /// How a key is written in a sentence a client reads: `sa.t` for a
 /// relation in another schema, `t` for one in `public`. PostgreSQL
 /// writes the qualifier the same way (`relation "sa.t" does not exist`).
@@ -257,6 +282,23 @@ pub fn written_key_from_text(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_statement_name_shows_what_it_is_read_by() {
+        for read in ["b", "x.b", "x\u{1}b", ""] {
+            let name = statement_name("with_1", read);
+            assert!(is_statement_name(&name));
+            assert_eq!(read_by(&name), read);
+            // it stands in SQL text as any quoted name
+            let text = alloc::format!("SELECT i FROM {}", crate::ast::quote_ident(&name));
+            let parsed = crate::parser::parse_statement(&text).unwrap();
+            assert_eq!(alloc::format!("{parsed}"), text);
+        }
+        for other in ["__spg_stmt", "b", "\u{1}b", "x__spg_\u{1}with\u{1}b"] {
+            assert!(!is_statement_name(other), "{other:?}");
+            assert_eq!(read_by(other), other);
+        }
+    }
 
     #[test]
     fn public_keeps_the_bare_name() {

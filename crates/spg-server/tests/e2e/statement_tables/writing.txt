@@ -1,0 +1,101 @@
+## writingb a WITH query that writes has a list of its own, with a table of the name
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (1), (2); CREATE TABLE u (i int); INSERT INTO u VALUES (5), (6); CREATE TABLE b (i int); INSERT INTO b VALUES (76)
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM b RETURNING i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) UPDATE t SET i = 32 FROM b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 32
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) MERGE INTO t USING b ON t.i = b.i + 1 WHEN MATCHED THEN UPDATE SET i = 31 WHEN NOT MATCHED THEN INSERT VALUES (-1) RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) DELETE FROM t USING b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) INSERT INTO t SELECT i FROM b RETURNING i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) UPDATE t SET i = 32 FROM b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 32
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) MERGE INTO t USING b ON t.i = b.i + 1 WHEN MATCHED THEN UPDATE SET i = 31 WHEN NOT MATCHED THEN INSERT VALUES (-1) RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) DELETE FROM t USING b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO t SELECT i FROM a RETURNING i) SELECT * FROM c -> 30
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE t SET i = 33 FROM a WHERE t.i = a.i RETURNING t.i) SELECT * FROM c -> 33
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) MERGE INTO t USING a ON t.i = a.i WHEN NOT MATCHED THEN INSERT VALUES (a.i) RETURNING t.i) SELECT * FROM c -> 30
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) DELETE FROM t USING a WHERE t.i = a.i RETURNING t.i) SELECT * FROM c -> 30
+A: WITH b AS (SELECT 30 AS i) INSERT INTO t SELECT DISTINCT ON ((SELECT i FROM b)) 7 FROM u RETURNING i -> 7
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM u ORDER BY i LIMIT (SELECT i FROM b) RETURNING i -> 5 | 6
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM u ORDER BY i OFFSET (SELECT i FROM b) RETURNING i
+F: (relations) -> public.b:r public.t:r public.u:r
+F: SELECT * FROM t ORDER BY i -> 1 | 2 | 5 | 6 | 7 | 33
+
+## writingnone a WITH query that writes has a list of its own, without one
+C: CREATE TABLE t (i int); INSERT INTO t VALUES (1), (2); CREATE TABLE u (i int); INSERT INTO u VALUES (5), (6)
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM b RETURNING i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) UPDATE t SET i = 32 FROM b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 32
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) MERGE INTO t USING b ON t.i = b.i + 1 WHEN MATCHED THEN UPDATE SET i = 31 WHEN NOT MATCHED THEN INSERT VALUES (-1) RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT 31 AS i) DELETE FROM t USING b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) INSERT INTO t SELECT i FROM b RETURNING i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) UPDATE t SET i = 32 FROM b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 32
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) MERGE INTO t USING b ON t.i = b.i + 1 WHEN MATCHED THEN UPDATE SET i = 31 WHEN NOT MATCHED THEN INSERT VALUES (-1) RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH b AS (SELECT i + 1 AS i FROM b) DELETE FROM t USING b WHERE t.i = b.i RETURNING t.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO t SELECT i FROM a RETURNING i) SELECT * FROM c -> 30
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE t SET i = 33 FROM a WHERE t.i = a.i RETURNING t.i) SELECT * FROM c -> 33
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) MERGE INTO t USING a ON t.i = a.i WHEN NOT MATCHED THEN INSERT VALUES (a.i) RETURNING t.i) SELECT * FROM c -> 30
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) DELETE FROM t USING a WHERE t.i = a.i RETURNING t.i) SELECT * FROM c -> 30
+A: WITH b AS (SELECT 30 AS i) INSERT INTO t SELECT DISTINCT ON ((SELECT i FROM b)) 7 FROM u RETURNING i -> 7
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM u ORDER BY i LIMIT (SELECT i FROM b) RETURNING i -> ERROR:  relation "b" does not exist at character 89
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM u ORDER BY i OFFSET (SELECT i FROM b) RETURNING i -> ERROR:  relation "b" does not exist at character 90
+F: (relations) -> public.t:r public.u:r
+F: SELECT * FROM t ORDER BY i -> 1 | 2 | 7 | 33
+
+## filterb what only a nested WITH list, or an aggregate's FILTER, reads, with a table of the name
+C: CREATE TABLE t (i int); CREATE TABLE u (i int); INSERT INTO u VALUES (5), (6); CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31); CREATE TABLE b (i int); INSERT INTO b VALUES (99)
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)) FROM u RETURNING i -> 1
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT sum(u.i) FILTER (WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)) OVER () FROM u RETURNING i -> ERROR:  subquery reached row eval — engine resolver bug
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE m SET i = m.i + 100 FROM a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 130
+A: WITH b AS (SELECT 31 AS i), c AS (WITH a AS (SELECT i FROM b) DELETE FROM m USING a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 40 AS i), c AS (WITH a AS (SELECT i FROM b) MERGE INTO m USING a ON m.i = a.i WHEN NOT MATCHED THEN INSERT VALUES (a.i) RETURNING m.i) SELECT * FROM c -> 40
+A: WITH b AS (SELECT 40 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE m SET i = m.i + 10 FROM a WHERE m.i = a.i RETURNING m.i) INSERT INTO t SELECT i FROM c RETURNING i -> 50
+A: WITH b AS (INSERT INTO t VALUES (70) RETURNING i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO m SELECT i FROM a RETURNING i) SELECT * FROM c -> 70
+A: WITH b AS (INSERT INTO t VALUES (71)), c AS (WITH a AS (SELECT i FROM b) INSERT INTO m SELECT i FROM a RETURNING i) SELECT * FROM c -> ERROR:  WITH query "b" does not have a RETURNING clause
+A: WITH b AS (INSERT INTO t VALUES (72)), c AS (WITH b AS (SELECT 73 AS i) INSERT INTO m SELECT i FROM b RETURNING i) SELECT * FROM c -> 73
+A: WITH b AS (INSERT INTO t VALUES (74) RETURNING i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO m SELECT i FROM a RETURNING i) INSERT INTO t SELECT i + 1 FROM c RETURNING i -> 75
+A: WITH RECURSIVE a AS (SELECT i FROM b), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+F: (relations) -> public.b:r public.m:r public.t:r public.u:r
+F: SELECT i FROM t ORDER BY 1 -> 1 | 50 | 70 | 72 | 74 | 75
+F: SELECT i FROM m ORDER BY 1 -> 50 | 70 | 73 | 74 | 130
+
+## filternone what only a nested WITH list, or an aggregate's FILTER, reads, without one
+C: CREATE TABLE t (i int); CREATE TABLE u (i int); INSERT INTO u VALUES (5), (6); CREATE TABLE m (i int); INSERT INTO m VALUES (30), (31)
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT count(*) FILTER (WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)) FROM u RETURNING i -> 1
+A: WITH b AS (SELECT 5 AS i) INSERT INTO t SELECT sum(u.i) FILTER (WHERE EXISTS (SELECT 1 FROM b WHERE b.i = u.i)) OVER () FROM u RETURNING i -> ERROR:  subquery reached row eval — engine resolver bug
+A: WITH b AS (SELECT 30 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE m SET i = m.i + 100 FROM a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 130
+A: WITH b AS (SELECT 31 AS i), c AS (WITH a AS (SELECT i FROM b) DELETE FROM m USING a WHERE m.i = a.i RETURNING m.i) SELECT * FROM c -> 31
+A: WITH b AS (SELECT 40 AS i), c AS (WITH a AS (SELECT i FROM b) MERGE INTO m USING a ON m.i = a.i WHEN NOT MATCHED THEN INSERT VALUES (a.i) RETURNING m.i) SELECT * FROM c -> 40
+A: WITH b AS (SELECT 40 AS i), c AS (WITH a AS (SELECT i FROM b) UPDATE m SET i = m.i + 10 FROM a WHERE m.i = a.i RETURNING m.i) INSERT INTO t SELECT i FROM c RETURNING i -> 50
+A: WITH b AS (INSERT INTO t VALUES (70) RETURNING i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO m SELECT i FROM a RETURNING i) SELECT * FROM c -> 70
+A: WITH b AS (INSERT INTO t VALUES (71)), c AS (WITH a AS (SELECT i FROM b) INSERT INTO m SELECT i FROM a RETURNING i) SELECT * FROM c -> ERROR:  WITH query "b" does not have a RETURNING clause
+A: WITH b AS (INSERT INTO t VALUES (72)), c AS (WITH b AS (SELECT 73 AS i) INSERT INTO m SELECT i FROM b RETURNING i) SELECT * FROM c -> 73
+A: WITH b AS (INSERT INTO t VALUES (74) RETURNING i), c AS (WITH a AS (SELECT i FROM b) INSERT INTO m SELECT i FROM a RETURNING i) INSERT INTO t SELECT i + 1 FROM c RETURNING i -> 75
+A: WITH RECURSIVE a AS (SELECT i FROM b), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  relation "b" does not exist at character 36
+F: (relations) -> public.m:r public.t:r public.u:r
+F: SELECT i FROM t ORDER BY 1 -> 1 | 50 | 70 | 72 | 74 | 75
+F: SELECT i FROM m ORDER BY 1 -> 50 | 70 | 73 | 74 | 130
+
+## laterb a query of a RECURSIVE list reads a later one: refused, PostgreSQL reads it; an earlier one or its own is read, and without RECURSIVE no later one; with a table of the name
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (31), (99); CREATE TABLE t (i int); CREATE TABLE b (i int); INSERT INTO b VALUES (99)
+A: WITH RECURSIVE a AS (SELECT i FROM b UNION ALL SELECT i + 1 FROM a WHERE i < 3), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE a AS (DELETE FROM m WHERE i IN (SELECT i FROM b) RETURNING i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE a AS (INSERT INTO m SELECT i FROM b RETURNING i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE a AS (UPDATE m SET i = 5 FROM b WHERE m.i = b.i RETURNING m.i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE a AS (MERGE INTO m USING b ON m.i = b.i WHEN MATCHED THEN DELETE RETURNING m.i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE b AS (SELECT 31 AS i UNION ALL SELECT i FROM b WHERE i < 0), a AS (SELECT i FROM b UNION ALL SELECT i + 1 FROM a WHERE i < 33) INSERT INTO t SELECT i FROM a RETURNING i -> 31 | 32 | 33
+A: WITH RECURSIVE b AS (SELECT 31 AS i UNION ALL SELECT i FROM b WHERE i < 0), a AS (DELETE FROM m WHERE i IN (SELECT i FROM b) RETURNING i) INSERT INTO t SELECT i FROM a RETURNING i -> 31
+A: WITH a AS (SELECT i FROM b), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a RETURNING i -> 99
+F: (relations) -> public.b:r public.m:r public.t:r
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 31,31,32,33,99
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM m -> 99
+
+## laternone the same without one
+C: CREATE TABLE m (i int); INSERT INTO m VALUES (31), (99); CREATE TABLE t (i int)
+A: WITH RECURSIVE a AS (SELECT i FROM b UNION ALL SELECT i + 1 FROM a WHERE i < 3), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  relation "b" does not exist at character 36
+A: WITH RECURSIVE a AS (DELETE FROM m WHERE i IN (SELECT i FROM b) RETURNING i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE a AS (INSERT INTO m SELECT i FROM b RETURNING i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE a AS (UPDATE m SET i = 5 FROM b WHERE m.i = b.i RETURNING m.i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE a AS (MERGE INTO m USING b ON m.i = b.i WHEN MATCHED THEN DELETE RETURNING m.i), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a -> ERROR:  CTE name "b" shadows an existing table; rename the CTE
+A: WITH RECURSIVE b AS (SELECT 31 AS i UNION ALL SELECT i FROM b WHERE i < 0), a AS (SELECT i FROM b UNION ALL SELECT i + 1 FROM a WHERE i < 33) INSERT INTO t SELECT i FROM a RETURNING i -> 31 | 32 | 33
+A: WITH RECURSIVE b AS (SELECT 31 AS i UNION ALL SELECT i FROM b WHERE i < 0), a AS (DELETE FROM m WHERE i IN (SELECT i FROM b) RETURNING i) INSERT INTO t SELECT i FROM a RETURNING i -> 31
+A: WITH a AS (SELECT i FROM b), b AS (SELECT 31 AS i) INSERT INTO t SELECT i FROM a RETURNING i -> ERROR:  relation "b" does not exist at character 26
+F: (relations) -> public.m:r public.t:r
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM t -> 31,31,32,33
+F: SELECT string_agg(i::text, ',' ORDER BY i) FROM m -> 99

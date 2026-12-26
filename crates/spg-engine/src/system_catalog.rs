@@ -10648,7 +10648,7 @@ pub(crate) fn materialise_meta_view(
     let view_oid = relation_oid_for_meta_view(name);
     let schema = TableSchema::new(name.to_string(), columns);
     catalog
-        .create_statement_table(schema)
+        .create_statement_table(schema, spg_storage::shadowing::MadeIn::Scratch)
         .map_err(EngineError::Storage)?;
     let table = catalog
         .get_mut(name)

@@ -1,0 +1,20 @@
+## catalog the statement's own table is in no catalog view the statement reads
+C: CREATE TABLE t (i int); CREATE TABLE log (n text)
+A: BEGIN
+A: WITH b AS (SELECT 1 AS i), l AS (SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r') INSERT INTO log SELECT relname FROM l, b ORDER BY 1 RETURNING n -> log | t
+A: WITH b AS (SELECT 1 AS i) INSERT INTO log SELECT table_name FROM information_schema.tables, b WHERE table_schema = 'public' ORDER BY 1 RETURNING n -> log | t
+A: WITH b AS (SELECT 1 AS i) INSERT INTO log SELECT count(*) FROM pg_type, b WHERE typname IN ('b', '_b') OR typname LIKE '%spg%' RETURNING n -> 0
+A: COMMIT
+F: (relations) -> public.log:r public.t:r
+F: SELECT count(*) FROM log -> 5
+
+## catalogbody nor in one a trigger's body reads, by the WITH query's name or the transition table's
+C: CREATE TABLE t (i int); CREATE TABLE log (n text)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT 'in ' || relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'; INSERT INTO log SELECT 'at ' || count(*) FROM information_schema.columns WHERE table_schema = 'public'; INSERT INTO log SELECT 'rows ' || count(*) FROM nt; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS nt FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+A: SELECT n FROM log ORDER BY n -> at 2 | in log | in t | rows 1
+A: COMMIT
+F: (relations) -> public.log:r public.t:r
+F: SELECT n FROM log ORDER BY n -> at 2 | in log | in t | rows 1

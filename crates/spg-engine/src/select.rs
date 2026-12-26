@@ -1768,18 +1768,17 @@ impl Engine {
         const MAX_ITERATIONS: usize = 100_000;
         cancel.check()?;
         let mysql = self.sess().speaks_mysql;
-        // v7.37.43-T4.4 — RECURSIVE only supports SELECT bodies;
-        // a modifying recursive CTE is parser-rejectable but we guard here defensively.
+        let shown = crate::dml::statement_names::written(&cte.name);
         let body_select = cte.body.as_select().ok_or_else(|| {
             EngineError::Unsupported(alloc::format!(
                 "WITH RECURSIVE {:?} body must be a SELECT, not a data-modifying statement",
-                cte.name
+                shown
             ))
         })?;
         if body_select.unions.is_empty() {
             return Err(EngineError::Unsupported(alloc::format!(
                 "WITH RECURSIVE {:?} body must be a UNION of an anchor and a recursive term",
-                cte.name
+                shown
             )));
         }
         // Anchor: the body's leading SELECT, with unions stripped.
@@ -1802,7 +1801,7 @@ impl Engine {
         else {
             return Err(EngineError::Unsupported(alloc::format!(
                 "WITH RECURSIVE {:?}: anchor did not return rows",
-                cte.name
+                shown
             )));
         };
         // Append every non-recursive UNION member's rows to the anchor set.
@@ -1824,7 +1823,7 @@ impl Engine {
             if cte.column_overrides.len() != columns.len() {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "CTE {:?} column list has {} names but anchor returns {} columns",
-                    cte.name,
+                    shown,
                     cte.column_overrides.len(),
                     columns.len()
                 )));
@@ -1853,7 +1852,7 @@ impl Engine {
         let mut iter_catalog = base_catalog.clone();
         let schema = TableSchema::new(cte.name.clone(), columns.clone());
         iter_catalog
-            .create_statement_table(schema)
+            .create_statement_table(schema, spg_storage::shadowing::MadeIn::Scratch)
             .map_err(EngineError::Storage)?;
         let mut iter_engine = self.session_engine(iter_catalog);
         // The recursive terms are cloned once too — the clone stripped the
@@ -1922,13 +1921,13 @@ impl Engine {
                 if all_rows.len() > MAX_TOTAL_ROWS {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "WITH RECURSIVE {:?}: produced more than {MAX_TOTAL_ROWS} rows — likely runaway recursion",
-                        cte.name
+                        shown
                     )));
                 }
                 if iter + 1 == MAX_ITERATIONS {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "WITH RECURSIVE {:?}: exceeded {MAX_ITERATIONS} iterations",
-                        cte.name
+                        shown
                     )));
                 }
                 continue;
@@ -1954,13 +1953,13 @@ impl Engine {
                 else {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "WITH RECURSIVE {:?}: recursive term did not return rows",
-                        cte.name
+                        shown
                     )));
                 };
                 if rc.len() != columns.len() {
                     return Err(EngineError::Unsupported(alloc::format!(
                         "WITH RECURSIVE {:?}: column count of recursive term ({}) does not match anchor ({})",
-                        cte.name,
+                        shown,
                         rc.len(),
                         columns.len()
                     )));
@@ -1988,13 +1987,13 @@ impl Engine {
             if all_rows.len() > MAX_TOTAL_ROWS {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "WITH RECURSIVE {:?}: produced more than {MAX_TOTAL_ROWS} rows — likely runaway recursion",
-                    cte.name
+                    shown
                 )));
             }
             if iter + 1 == MAX_ITERATIONS {
                 return Err(EngineError::Unsupported(alloc::format!(
                     "WITH RECURSIVE {:?}: exceeded {MAX_ITERATIONS} iterations",
-                    cte.name
+                    shown
                 )));
             }
         }

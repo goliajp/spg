@@ -12,9 +12,6 @@ use spg_sql::ast::{MergeMatched, MergeStatement};
 use super::merge_stats::{MergeProfile, MergeResult, MergeStage, MergeStageKind, MergeStats};
 use crate::{CancelToken, Engine, EngineError, QueryResult};
 
-/// The source rows no target row matched, as they were read.
-const HELD: &str = "__spg_merge_unmatched";
-
 /// The tables whose own rows are the target's: the parent itself, which
 /// a partitioned table holds none in, and its children.
 fn holders(cat: &spg_storage::Catalog, target: &str) -> Vec<String> {
@@ -46,8 +43,9 @@ impl Engine {
         let tables = holders(cat, &key);
         let unmatched_source = self.unmatched_source(stmt, &shown)?;
         // read before any of the statement's writes, kept as it was read
+        let held_as = super::statement_names::unmatched(cat);
         let held = spg_sql::ast::Cte {
-            name: String::from(HELD),
+            name: held_as.clone(),
             body: spg_sql::ast::CteBody::Select(unmatched_source),
             recursive: false,
             column_overrides: Vec::new(),
@@ -101,7 +99,7 @@ impl Engine {
                     rest.target_alias = Some(shown.clone());
                     rest.clauses = unmatched;
                     rest.source_select = None;
-                    rest.source = String::from(HELD);
+                    rest.source = held_as;
                     rest.source_alias = Some(String::from(stmt.source_name()));
                     rest.source_column_aliases = Vec::new();
                     let result =

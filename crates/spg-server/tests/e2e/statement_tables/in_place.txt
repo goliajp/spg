@@ -1,0 +1,104 @@
+## withonlyplace withonly, the block in place
+C: CREATE TABLE x (i int)
+A: BEGIN
+A: WITH b AS (SELECT 1 AS i) INSERT INTO x SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.x:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM x -> 1
+
+## withupdateplace the UPDATE form, the block in place
+C: CREATE TABLE x (i int); INSERT INTO x VALUES (1)
+A: BEGIN
+A: WITH b AS (SELECT 1 AS i) UPDATE x SET i = 2 WHERE i IN (SELECT i FROM b)
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.x:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM x -> 2
+
+## transonlyplace transonly, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n bigint)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT count(*) FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON t REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: BEGIN
+A: INSERT INTO t VALUES (1)
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM log -> 1
+
+## withreadplace a block in place, a function of the statement only reads
+C: CREATE TABLE t (i int); CREATE TABLE z (i int); INSERT INTO z VALUES (1)
+C: CREATE FUNCTION f(int) RETURNS int LANGUAGE plpgsql AS $$ DECLARE n int; BEGIN PERFORM pg_sleep(3); SELECT count(*) INTO n FROM z; RETURN $1 + n; END $$
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) INSERT INTO t SELECT f(i) FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A=:
+B=:
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+F: (relations) -> public.b:r public.t:r public.z:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t ORDER BY i -> 2 | 3
+
+## withspplace a block in place: a WITH statement fails after a savepoint, ROLLBACK TO, the other makes b
+C: CREATE TABLE x (i int)
+A: BEGIN
+A: SAVEPOINT s
+A: WITH b AS (SELECT 1/0 AS i) INSERT INTO x SELECT i FROM b -> ERROR:  division by zero
+A: ROLLBACK TO s
+A: WITH b AS (SELECT 3 AS i) INSERT INTO x SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.x:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM x -> 3
+
+## sel2 the same, in place
+C: CREATE TABLE t (i int)
+A: BEGIN
+A: WITH d AS (INSERT INTO t VALUES (1) RETURNING i) SELECT * FROM d -> 1
+B: CREATE TABLE d (i int); INSERT INTO d VALUES (9)
+A: COMMIT
+F: (relations) -> public.d:r public.t:r
+F: SELECT * FROM d -> 9
+F: SELECT * FROM t -> 1
+
+## withleaveplace a block in place, the body runs DDL while the WITH table stands
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN CREATE TABLE IF NOT EXISTS z (i int); INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) INSERT INTO t SELECT i FROM b -> NOTICE:  relation "z" already exists, skipping
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 0
+B&: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.z:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t ORDER BY i -> 1 | 2
+F: SELECT * FROM log -> 1 | 1
+
+## withleaveauto no block, the body runs DDL while the WITH table stands
+C: CREATE TABLE t (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN CREATE TABLE IF NOT EXISTS z (i int); INSERT INTO log VALUES (1); RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) INSERT INTO t SELECT i FROM b -> NOTICE:  relation "z" already exists, skipping
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 0
+B: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9)
+F: (relations) -> public.b:r public.log:r public.t:r public.z:r
+F: SELECT * FROM b -> 9|9
+F: SELECT * FROM t ORDER BY i -> 1 | 2
+F: SELECT * FROM log -> 1 | 1

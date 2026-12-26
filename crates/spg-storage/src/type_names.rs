@@ -4,11 +4,22 @@
 use crate::{Catalog, StorageError};
 
 impl Catalog {
-    /// Whether a relation may be created as, or renamed to, `key`. A
+    /// Refuse a name a statement's own tables take.
+    pub(crate) fn not_a_statements_name(key: &str) -> Result<(), StorageError> {
+        let given = crate::temp_slots::given_name(key);
+        if spg_sql::namespace::is_statement_name(given) {
+            return Err(StorageError::InvalidName { name: given.into() });
+        }
+        Ok(())
+    }
+
+    /// Whether a relation may be created as, or renamed to, `key`: no name a
+    /// statement's own tables take, and free of types. A
     /// composite type is a relation itself; an enum or a domain is a type
     /// the relation's row type would meet. `hint` adds PostgreSQL's hint,
     /// which it gives on creation only.
     pub(crate) fn relation_name_free(&self, key: &str, hint: bool) -> Result<(), StorageError> {
+        Self::not_a_statements_name(key)?;
         let name = spg_sql::namespace::bare_of(key).into();
         if self.composite_types().contains_key(key) {
             return Err(StorageError::DuplicateTable { name });

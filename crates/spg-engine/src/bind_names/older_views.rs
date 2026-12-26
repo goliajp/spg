@@ -6,8 +6,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Cte, CteBody, InsertStatement, MergeStatement, Statement, TableRef};
-use spg_sql::namespace::{PUBLIC, SEP, is_qualified, qualified_key};
+use spg_sql::namespace::{is_qualified, qualified_key};
 use spg_storage::{Catalog, Table};
+
+use super::in_public;
 
 /// The bare write targets of an older statement that are views of `public`
 /// behind another relation of the name, spelled as that view and still read
@@ -71,10 +73,6 @@ fn spell(cat: &Catalog, table: &mut String, qualified: bool, alias: &mut Option<
 fn public_view(cat: &Catalog, name: &str) -> bool {
     cat.views_all()
         .contains_key(cat.in_this_database(name).as_ref())
-}
-
-fn in_public(name: &str) -> String {
-    alloc::format!("{SEP}{PUBLIC}{SEP}{name}")
 }
 
 /// The table an older release found for a name: along the search path past

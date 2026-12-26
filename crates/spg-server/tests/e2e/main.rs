@@ -1281,6 +1281,7 @@ mod e2e_startup_settings_920;
 mod e2e_stat_query_sees_prepared_910;
 mod e2e_stat_text_privacy_920;
 mod e2e_statement_clock_900;
+mod e2e_statement_tables_920;
 mod e2e_statement_timeout;
 mod e2e_statement_timeout_body_920;
 mod e2e_statistics_920;

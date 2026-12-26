@@ -33,7 +33,10 @@ pub(super) fn scan_node(engine: &Engine, scan: Scan<'_>) -> BuiltPlan {
     let shown = namespace::bare_of(name);
     let alias_suffix = named::alias_suffix(shown, name, alias);
     if cte_names.iter().any(|c| c == name) {
-        let mut n = PlanNode::new(alloc::format!("CTE Scan on {name}{alias_suffix}"));
+        let mut n = PlanNode::new(alloc::format!(
+            "CTE Scan on {}{alias_suffix}",
+            crate::dml::statement_names::written(name)
+        ));
         if let Some(w) = where_ {
             n.attrs
                 .push(alloc::format!("Filter: {}", pg_cond(&unqualified(w))));

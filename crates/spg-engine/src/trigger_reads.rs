@@ -342,7 +342,7 @@ impl TriggerReader {
             s
         } else {
             let mut own = s.clone();
-            own.ctes.splice(0..0, self.ctes.iter().cloned());
+            crate::transition_tables::with_ctes_in(&mut own, &self.ctes);
             with_ctes = own;
             &with_ctes
         };

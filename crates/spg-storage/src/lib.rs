@@ -103,7 +103,7 @@ mod schemas;
 pub mod segment;
 mod sequence;
 mod sequences;
-mod shadowing;
+pub mod shadowing;
 mod shaped;
 pub mod signature;
 mod statistics_ext;
@@ -7737,10 +7737,7 @@ impl Catalog {
     /// [`Catalog::in_this_database`] with the database already read, for a
     /// caller that resolves several keys against one context.
     fn in_database<'a>(database: Option<&str>, key: &'a str) -> alloc::borrow::Cow<'a, str> {
-        // A synthesised catalog relation is materialised into a scratch
-        // catalog under its own internal name and read straight back; it
-        // belongs to no database, and the leading underscores keep the
-        // name out of anything a client can write.
+        // a table a statement makes for its own run belongs to no database
         if key.starts_with(Self::INTERNAL_NAME_MARKER) {
             return alloc::borrow::Cow::Borrowed(key);
         }
@@ -8416,6 +8413,10 @@ pub enum StorageError {
         name: String,
         hint: bool,
     },
+    /// A name kept for the tables a statement makes for its own run.
+    InvalidName {
+        name: String,
+    },
     TableNotFound {
         name: String,
     },
@@ -8474,6 +8475,7 @@ impl fmt::Display for StorageError {
                 }
                 Ok(())
             }
+            Self::InvalidName { name } => write!(f, "invalid name {name:?}"),
             // PG's 42P01 wording (DROP TABLE says "table" at the engine);
             // a key's schema is written `sa.t`, not with its separator.
             Self::TableNotFound { name } => write!(
@@ -8502,13 +8504,11 @@ impl fmt::Display for StorageError {
             }
             // v7.39 (read01 round 47) — an index is a relation to PG (42P07).
             Self::DuplicateIndex { name } => write!(f, "relation \"{name}\" already exists"),
-            // v7.39 (round 701) — PG's wording, as `EvalError::ColumnNotFound`
-            // says it: the wire layer classifies by the `does not exist`.
+            // the wire layer classifies by the `does not exist`
             Self::ColumnNotFound { column } => write!(f, "column \"{column}\" does not exist"),
             Self::Corrupt(detail) => write!(f, "corrupt on-disk format: {detail}"),
             Self::IndexNotFound { name } => write!(f, "index \"{name}\" does not exist"),
             Self::Unsupported(detail) => write!(f, "unsupported: {detail}"),
-            // v7.39 (round 220) — PG's exact 2200H wording.
             Self::SequenceExhausted {
                 name,
                 limit,

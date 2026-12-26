@@ -1,0 +1,92 @@
+## nm3 bodies, a committed b: a body's own WITH of the same name, a transition table named b, a body that reads b
+C: CREATE TABLE b (x int, y int); INSERT INTO b VALUES (9, 9); CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE u (i int)
+C: CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ DECLARE r int; BEGIN WITH b AS (SELECT 100 AS i) INSERT INTO log SELECT i FROM b; SELECT count(*) INTO r FROM b; RETURN r; END $$
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT i FROM b; WITH b AS (SELECT sum(i) AS s FROM b) INSERT INTO log SELECT s FROM b; INSERT INTO log SELECT x FROM public.b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) INSERT INTO t SELECT i + f() FROM b RETURNING i -> ERROR:  column "i" does not exist at character 67
+A: SELECT * FROM log ORDER BY n
+A: WITH b AS (SELECT 5 AS i UNION ALL SELECT 6) INSERT INTO u SELECT i FROM b
+A: SELECT * FROM log ORDER BY n -> 5 | 6 | 9 | 11
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 7 AS i) INSERT INTO u SELECT i + f() FROM b -> ERROR:  column "i" does not exist at character 48
+A: COMMIT
+A: SELECT * FROM log ORDER BY n -> 5 | 6 | 9 | 11
+A: SELECT * FROM u ORDER BY i -> 5 | 6
+F: (relations) -> public.b:r public.log:r public.t:r public.u:r
+
+## nm4 bodies, no b: the body reads the name of the outer WITH query (not renamed on develop)
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE u (i int)
+C: CREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$ DECLARE r int; BEGIN SELECT count(*) INTO r FROM b; RETURN r; END $$
+C: CREATE FUNCTION g() RETURNS int LANGUAGE plpgsql AS $$ DECLARE r int; BEGIN WITH b AS (SELECT 100 AS i) INSERT INTO log SELECT i FROM b; RETURN 0; END $$
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT i FROM b; WITH b AS (SELECT sum(i) AS s FROM b) INSERT INTO log SELECT s FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) INSERT INTO t SELECT i + f() FROM b RETURNING i -> ERROR:  relation "b" does not exist
+A: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) INSERT INTO t SELECT i + g() FROM b RETURNING i -> ERROR:  relation "b" does not exist
+A: WITH b AS (SELECT 5 AS i UNION ALL SELECT 6) INSERT INTO u SELECT i FROM b
+A: SELECT * FROM log ORDER BY n -> 5 | 6 | 11
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 1 AS i UNION ALL SELECT 2) INSERT INTO t SELECT i + f() FROM b RETURNING i -> ERROR:  relation "b" does not exist
+A: ROLLBACK
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: WITH b AS (SELECT 7 AS i) INSERT INTO u SELECT i + g() FROM b -> ERROR:  relation "b" does not exist
+A: COMMIT
+A: SELECT * FROM log ORDER BY n -> 5 | 6 | 11
+A: SELECT * FROM t ORDER BY i
+F: (relations) -> public.log:r public.t:r public.u:r
+
+## nm7 bodies, no b: a body with a WITH query of its own name under an outer one, each alone
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE u (i int); CREATE TABLE u2 (i int)
+C: CREATE FUNCTION g() RETURNS int LANGUAGE plpgsql AS $$ BEGIN WITH b AS (SELECT 100 AS i) INSERT INTO log SELECT i FROM b; RETURN 0; END $$
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT i FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+C: CREATE FUNCTION tf2() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN WITH b AS (SELECT sum(i) AS s FROM b) INSERT INTO log SELECT s FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg2 AFTER INSERT ON u2 REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf2()
+A: SELECT g() -> 0
+A: WITH c AS (SELECT 1 AS i) INSERT INTO t SELECT i + g() FROM c RETURNING i -> ERROR:  relation "c" does not exist at character 61
+A: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i + g() FROM b RETURNING i -> ERROR:  relation "b" does not exist
+A: WITH b AS (SELECT 5 AS i UNION ALL SELECT 6) INSERT INTO u SELECT i FROM b
+A: INSERT INTO u2 VALUES (7), (8)
+A: SELECT * FROM log ORDER BY n -> 5 | 6 | 15 | 100
+F: (relations) -> public.log:r public.t:r public.u:r public.u2:r
+
+## trigwith a trigger body's own WITH query named like its transition table
+C: CREATE TABLE u (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN WITH b AS (SELECT 50 AS i) INSERT INTO log SELECT i FROM b; WITH a AS (SELECT i FROM b), b AS (SELECT i * 10 AS i FROM b) INSERT INTO log SELECT a.i + b.i FROM a, b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: INSERT INTO u VALUES (5)
+F: (relations) -> public.log:r public.u:r
+F: SELECT * FROM log ORDER BY n -> 50 | 55
+
+## dupbody a trigger's body gives two WITH queries one name
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (9); CREATE TABLE u (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN WITH c AS (SELECT i FROM b), c AS (SELECT 2 AS i) INSERT INTO log SELECT i FROM c; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: INSERT INTO u VALUES (5) -> ERROR:  WITH query name "c" specified more than once
+F: (relations) -> public.b:r public.log:r public.u:r
+F: SELECT * FROM u
+F: SELECT * FROM log ORDER BY n
+F: SELECT * FROM b -> 9
+
+## dupcalled a function the statement of a trigger's body calls does
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (9); CREATE TABLE u (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION g() RETURNS int LANGUAGE plpgsql AS $$ BEGIN WITH c AS (SELECT 1 AS i), c AS (SELECT 2 AS i) INSERT INTO log SELECT i FROM c; RETURN 1; END $$
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO log SELECT g() FROM b; RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: INSERT INTO u VALUES (5) -> ERROR:  WITH query name "c" specified more than once
+F: (relations) -> public.b:r public.log:r public.u:r
+F: SELECT * FROM u
+F: SELECT * FROM log ORDER BY n
+F: SELECT * FROM b -> 9
+
+## spliceread a trigger body's query and each write with a WITH query named like its transition table
+C: CREATE TABLE b (i int); INSERT INTO b VALUES (9); CREATE TABLE u (i int); CREATE TABLE log (n int)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE r record; BEGIN INSERT INTO log SELECT q.i FROM (SELECT 100) p(z), LATERAL (WITH b AS (SELECT i * 2 AS i FROM b) SELECT i FROM b) q; FOR r IN WITH a AS (SELECT i FROM b), b AS (SELECT i + 20 AS i FROM b) SELECT a.i + b.i AS s FROM a, b LOOP INSERT INTO log VALUES (r.s); END LOOP; WITH b AS (SELECT i + 5 AS i FROM b) UPDATE log SET n = 1000 FROM b WHERE n = b.i; WITH b AS (SELECT i + 25 AS i FROM b) DELETE FROM log USING b WHERE n = b.i; WITH b AS (SELECT i + 1 AS i FROM b) MERGE INTO log USING b ON n = b.i WHEN NOT MATCHED THEN INSERT VALUES (b.i); RETURN NULL; END $$
+C: CREATE TRIGGER tg AFTER INSERT ON u REFERENCING NEW TABLE AS b FOR EACH STATEMENT EXECUTE FUNCTION tf()
+A: INSERT INTO u VALUES (5)
+F: (relations) -> public.b:r public.log:r public.u:r
+F: SELECT * FROM u -> 5
+F: SELECT * FROM log ORDER BY n -> 6 | 1000
+F: SELECT * FROM b -> 9

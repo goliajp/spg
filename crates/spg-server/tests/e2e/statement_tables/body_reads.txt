@@ -1,0 +1,147 @@
+## bodyins the body reads and updates z after the other committed: INSERT INTO z VALUES (3, 30)
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO z VALUES (3, 30)
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1 | 3|30 || 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 1|1 | 2|1 | 3|30
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0
+
+## bodyinsplace the body reads and updates z after the other committed: INSERT INTO z VALUES (3, 30), the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); INSERT INTO z VALUES (3, 30)
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1 | 3|30 || 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 1|1 | 2|1 | 3|30
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0
+
+## bodyupd the body reads and updates z after the other committed: UPDATE z SET n = n + 10 WHERE id = 1
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); UPDATE z SET n = n + 10 WHERE id = 1
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 1|11 | 2|1
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0
+
+## bodyupdplace the body reads and updates z after the other committed: UPDATE z SET n = n + 10 WHERE id = 1, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); UPDATE z SET n = n + 10 WHERE id = 1
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 1|11 | 2|1
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0
+
+## bodykey the body reads and updates z after the other committed: UPDATE z SET id = 7 WHERE id = 1
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); UPDATE z SET id = 7 WHERE id = 1
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 2|1 | 7|1
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0
+
+## bodykeyplace the body reads and updates z after the other committed: UPDATE z SET id = 7 WHERE id = 1, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); UPDATE z SET id = 7 WHERE id = 1
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 2|1 | 7|1
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0
+
+## bodydel the body reads and updates z after the other committed: DELETE FROM z WHERE id = 1
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A: CREATE TABLE y (i int)
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); DELETE FROM z WHERE id = 1
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.y:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 2|1
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0
+
+## bodydelplace the body reads and updates z after the other committed: DELETE FROM z WHERE id = 1, the block in place
+C: CREATE TABLE t (i int); CREATE TABLE log (n int); CREATE TABLE z (id int PRIMARY KEY, n int); INSERT INTO z VALUES (1, 0), (2, 0)
+C: CREATE FUNCTION tf() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); INSERT INTO log SELECT sum(n) * 100 + count(*) FROM z; UPDATE z SET n = n + 1; RETURN NEW; END $$
+C: CREATE TRIGGER tg BEFORE INSERT ON t FOR EACH ROW EXECUTE FUNCTION tf()
+A: BEGIN
+A&: WITH b AS (SELECT 1 AS i) INSERT INTO t SELECT i FROM b
+B&: CREATE TABLE b (x int, y int); DELETE FROM z WHERE id = 1
+A=:
+A: SELECT * FROM z ORDER BY id -> 1|1 | 2|1
+A: SELECT count(*) FROM pg_class WHERE relname = 'b' -> 1 || 0
+A: COMMIT
+B=:
+F: (relations) -> public.b:r public.log:r public.t:r public.z:r public.z_pkey:i
+F: SELECT * FROM z ORDER BY id -> 2|1
+F: SELECT * FROM log -> 2
+F: SELECT * FROM t -> 1
+F: SELECT count(*) FROM b -> 0

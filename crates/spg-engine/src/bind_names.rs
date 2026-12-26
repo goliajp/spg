@@ -120,7 +120,7 @@ pub(crate) fn exact_name(cat: &Catalog, key: &str) -> String {
             None => cat.views_all().contains_key(stored.as_ref()),
         };
         if needs_schema {
-            return alloc::format!("{SEP}{PUBLIC}{SEP}{key}");
+            return in_public(key);
         }
     }
     String::from(key)
@@ -198,6 +198,11 @@ pub(crate) fn key_of_text(cat: &Catalog, text: &str) -> Option<String> {
     cat.get(&name).map(|t| t.schema().name.clone())
 }
 
+/// `public`'s relation `name` in the spelling every lookup takes exactly.
+fn in_public(name: &str) -> String {
+    alloc::format!("{SEP}{PUBLIC}{SEP}{name}")
+}
+
 /// The bare name of a written `public.x`.
 fn written_public(name: &str) -> Option<&str> {
     name.strip_prefix(PUBLIC)?
@@ -241,7 +246,7 @@ fn bind(cat: &Catalog, name: &mut String, exact: bool) {
         // exactly, since a bare key is looked up along the path
         *name = match cat.path_key(bare) {
             Some(other) if other == key => key,
-            _ if exact => alloc::format!("{SEP}{PUBLIC}{SEP}{bare}"),
+            _ if exact => in_public(bare),
             _ => key,
         };
         return;

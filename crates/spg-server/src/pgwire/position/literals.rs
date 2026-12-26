@@ -85,6 +85,9 @@ pub(in crate::pgwire) fn raised_position(e: &spg_engine::EngineError, sql: &str)
         let before = sql[..at.saturating_sub(1)].trim_end().to_ascii_lowercase();
         return (!before.ends_with("content") && !before.ends_with("document")).then_some(at);
     }
+    if let Some(at) = crate::pgwire::field_position::repeated_query(sql, msg) {
+        return Some(at);
+    }
     if msg == "row expansion via \"*\" is not supported here" {
         return row_expansion(sql);
     }

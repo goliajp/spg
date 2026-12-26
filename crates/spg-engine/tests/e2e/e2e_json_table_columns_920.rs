@@ -69,3 +69,143 @@ fn json_table_columns_read_as_postgresql_reads_them() {
         wrong.join("\n")
     );
 }
+
+/// A function a DEFAULT calls needs EXECUTE before any row asks for it, in a
+/// NESTED column too.
+#[test]
+fn a_default_calls_only_what_the_role_may_execute() {
+    let denied = "ERROR:  42501: permission denied for function df";
+    crate::harness_920::check(&[
+        ("CREATE ROLE dr", "CREATE ROLE"),
+        (
+            "CREATE FUNCTION df() RETURNS int LANGUAGE sql AS 'SELECT 3'",
+            "CREATE FUNCTION",
+        ),
+        ("REVOKE EXECUTE ON FUNCTION df() FROM PUBLIC", "REVOKE"),
+        (
+            "SELECT v FROM JSON_TABLE(jsonb '[{\"a\":7}]', '$[*]' COLUMNS (v int PATH '$.z' DEFAULT df() ON EMPTY))",
+            "3",
+        ),
+        ("SET ROLE dr", "SET"),
+        (
+            "SELECT v FROM JSON_TABLE(jsonb '[{\"a\":7}]', '$[*]' COLUMNS (v int PATH '$.z' DEFAULT df() ON EMPTY))",
+            denied,
+        ),
+        (
+            "SELECT v FROM JSON_TABLE(jsonb '[{\"a\":7}]', '$[*]' COLUMNS (v int PATH '$.a' DEFAULT df() ON EMPTY))",
+            denied,
+        ),
+        (
+            "SELECT v FROM JSON_TABLE(jsonb '[{\"a\":7}]', '$[*]' COLUMNS (v int PATH '$.a' DEFAULT 1 + df() ON ERROR))",
+            denied,
+        ),
+        (
+            "SELECT v FROM JSON_TABLE(jsonb '[{\"a\":[7]}]', '$[*]' COLUMNS (NESTED PATH '$.a[*]' COLUMNS (v int PATH '$.z' DEFAULT df() ON EMPTY)))",
+            denied,
+        ),
+        (
+            "SELECT v FROM JSON_TABLE(jsonb '[{\"a\":7}]', '$[*]' COLUMNS (v int PATH '$.z' DEFAULT 2 ON EMPTY))",
+            "2",
+        ),
+    ]);
+}
+
+/// What fills the names of a body or the parameters of a statement in, and
+/// what looks a statement's calls through, reaches a DEFAULT.
+#[test]
+fn a_default_reads_what_the_statement_around_it_reads() {
+    crate::harness_920::check(&[
+        // a routine's parameter, by name and by number, and a variable
+        (
+            "CREATE FUNCTION pd(p int) RETURNS int LANGUAGE sql AS $$ SELECT x FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT p + 1 ON EMPTY)) $$",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT pd(4)", "5"),
+        ("SELECT pd(NULL) IS NULL", "t"),
+        (
+            "CREATE FUNCTION pe(p int) RETURNS int LANGUAGE sql AS $$ SELECT x FROM JSON_TABLE('\"z\"'::jsonb, '$' COLUMNS (x int PATH '$' DEFAULT $1 * 2 ON ERROR)) $$",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT pe(4)", "8"),
+        (
+            "CREATE FUNCTION pl(p int) RETURNS int LANGUAGE plpgsql AS $$ DECLARE r int; k int := 10; BEGIN SELECT x INTO r FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT p + k ON EMPTY)); RETURN r; END $$",
+            "CREATE FUNCTION",
+        ),
+        ("SELECT pl(4)", "14"),
+        // a trigger's rows
+        ("CREATE TABLE jn (i int, k int)", "CREATE TABLE"),
+        (
+            "CREATE FUNCTION jt() RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE r int; BEGIN IF TG_OP = 'INSERT' THEN SELECT x INTO r FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT NEW.i + 1 ON EMPTY)); ELSE SELECT x INTO r FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT OLD.i + 2 ON EMPTY)); END IF; NEW.k := r; RETURN NEW; END $$",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE TRIGGER jg BEFORE INSERT OR UPDATE ON jn FOR EACH ROW EXECUTE FUNCTION jt()",
+            "CREATE TRIGGER",
+        ),
+        ("INSERT INTO jn VALUES (5, 0) RETURNING k", "6\nINSERT 0 1"),
+        ("UPDATE jn SET i = 9 RETURNING k", "7\nUPDATE 1"),
+        // a prepared statement's parameter
+        (
+            "PREPARE jp(int) AS SELECT x FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT 1 + $1 ON EMPTY))",
+            "PREPARE",
+        ),
+        ("EXECUTE jp(4)", "5"),
+        // a function a view's DEFAULT calls
+        (
+            "CREATE FUNCTION dfn() RETURNS int LANGUAGE sql AS 'SELECT 3'",
+            "CREATE FUNCTION",
+        ),
+        (
+            "CREATE VIEW dfv AS SELECT x FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT dfn() ON EMPTY))",
+            "CREATE VIEW",
+        ),
+        (
+            "DROP FUNCTION dfn()",
+            "ERROR:  2BP01: cannot drop function dfn() because other objects depend on it\nDETAIL:  view dfv depends on function dfn()\nHINT:  Use DROP ... CASCADE to drop the dependent objects too.",
+        ),
+        ("SELECT * FROM dfv", "3"),
+        ("DROP VIEW dfv", "DROP VIEW"),
+        ("DROP FUNCTION dfn()", "DROP FUNCTION"),
+        // a sequence moves once for each row that takes the DEFAULT
+        ("CREATE SEQUENCE jq", "CREATE SEQUENCE"),
+        (
+            "SELECT x FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT nextval('jq')::int ON EMPTY))",
+            "1",
+        ),
+        (
+            "SELECT x FROM JSON_TABLE('[{},{},{\"a\":7}]'::jsonb, '$[*]' COLUMNS (x int PATH '$.a' DEFAULT nextval('jq')::int ON EMPTY))",
+            "2\n3\n7",
+        ),
+        (
+            "SELECT x FROM JSON_TABLE('{\"a\":7}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT nextval('jq')::int ON EMPTY))",
+            "7",
+        ),
+        ("SELECT last_value FROM jq", "3"),
+        // a parameter alone is no constant, function or operator
+        (
+            "PREPARE jb(int) AS SELECT x FROM JSON_TABLE('{}'::jsonb, '$' COLUMNS (x int PATH '$.a' DEFAULT $1 ON EMPTY))",
+            "ERROR:  42804: can only specify a constant, non-aggregate function, or operator expression for DEFAULT",
+        ),
+    ]);
+}
+
+/// The clock a DEFAULT reads is the statement's: a function, an operator or a
+/// cast's function, as PostgreSQL 18.6 takes them.
+#[test]
+fn a_default_reads_the_statements_clock() {
+    let mut e = Engine::new().with_clock(|| 1_700_000_000_000_000);
+    for (call, ty) in [
+        ("now()", "timestamptz"),
+        ("current_date + 1", "date"),
+        ("current_date::timestamp", "timestamp"),
+        ("current_timestamp::date", "date"),
+        ("current_timestamp::timestamptz(2)", "timestamptz"),
+        ("localtimestamp::timestamptz", "timestamptz"),
+        ("current_time::time", "time"),
+    ] {
+        let sql = format!(
+            "SELECT x = {call} FROM JSON_TABLE('{{}}'::jsonb, '$' COLUMNS (x {ty} PATH '$.a' DEFAULT {call} ON EMPTY))"
+        );
+        assert_eq!(answer(&mut e, &sql), "t", "{sql}");
+    }
+}

@@ -149,6 +149,60 @@ the current build; this file is a release-organized view.
   `DROP FUNCTION f()` is refused while a trigger uses it, whatever other
   `f(...)` exist. Dropping such an overload is no longer refused.
   `pg_trigger.tgfoid` names the function when the name is overloaded.
+- A function called in the `DEFAULT` of a `JSON_TABLE` column needs the
+  `EXECUTE` privilege, as in PostgreSQL 18.6. It ran without it.
+  `DROP FUNCTION` is refused (2BP01) while a view calls the function there;
+  the function was dropped and the view no longer ran.
+  Such a `DEFAULT` can use a routine's parameter or variable, a trigger's
+  `NEW` and `OLD`, a statement's parameter (`DEFAULT 1 + $1`), `now()` and
+  `nextval()`; each was refused.
+- **A table another session committed could be lost.** In a transaction block
+  that had run DDL, fired a trigger or called a PL/pgSQL function, the `WITH`
+  query of an `INSERT`, `UPDATE`, `DELETE` or `MERGE`, the one of a `SELECT`
+  whose `WITH` query writes, and a trigger's transition table counted as a
+  table the block changed. If another session committed a table of that name
+  before the block's COMMIT, that table was removed, at every isolation level,
+  also over the MySQL port when the statement called a function. The other
+  session's table now stays, and a function or trigger body no longer reads
+  the statement's `WITH` query under its name. The system catalogs a
+  statement reads no longer list its own `WITH` queries as tables.
+  A statement with two `WITH` queries of one name is refused with 42712, as in
+  PostgreSQL. A nested query's own `WITH` query may have the name of the
+  statement's, whether a table has it or not.
+  An `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside a `WITH` query, with a
+  `WITH` list of its own that uses a name of the outer list, read the outer
+  query, or a real table of that name, and wrote its rows; where no table had
+  the name it answered `relation ... does not exist`. Under a `SELECT`, a
+  query that writes also read a later `WITH` query for the table of its name,
+  and did not find one it reads both in its `FROM` or source and elsewhere. A
+  `WITH` query without `RETURNING` that only such a list reads ran, where
+  PostgreSQL refuses the statement. A `WITH` query of a statement that writes
+  was not found, or a real table was read instead, where only an aggregate's
+  `FILTER` or `ORDER BY`, a window's `PARTITION BY`, an unused `WINDOW` or an
+  argument of a function in `FROM` reads it.
+  `WITH b AS (...) MERGE INTO t USING public.b` read the `WITH` query; it now
+  reads the table `public.b`, as in PostgreSQL.
+  In an `INSERT`, `UPDATE`, `DELETE` or `MERGE` with a `WITH` list, a column
+  written with the schema of a table that has the name of a `WITH` query
+  (`WITH b AS (...) INSERT INTO t SELECT s2.b.i FROM s2.b`) is found; it
+  answered `missing FROM-clause entry for table "s2.b"`.
+  A relation name that begins with `__spg_` and the character U+0001 is
+  refused with 42602.
+  In a statement that writes, a `WITH RECURSIVE` list whose query reads a
+  later one of the list can be refused, with `CTE name "b" shadows an
+  existing table; rename the CTE` or, where no table has the name, also
+  `relation "b" does not exist`. It read the table of that name and could
+  change the wrong rows. Put the query that is read ahead of the one that
+  reads it. Outside a MySQL session a nested `WITH RECURSIVE` list is refused
+  so where the later query has the name of one of the statement's own `WITH`
+  queries.
+  In a statement that writes, a `WITH` query that reads a table no longer
+  reads a nested `WITH` query of the table's name instead: `WITH b AS (SELECT
+  i FROM z), d AS (WITH z AS (SELECT 100 AS i) INSERT INTO m VALUES ((SELECT i
+  FROM b)) RETURNING i) SELECT i FROM d` wrote 100.
+  There, a query of a `WITH RECURSIVE` list that does not read itself is no
+  longer refused with `WITH RECURSIVE "b" body must be a UNION of an anchor
+  and a recursive term`.
 - A `WITH` query that changes rows is refused when it is not in the
   statement's own `WITH` list, as in PostgreSQL 18.6: `WITH clause containing
   a data-modifying statement must be at the top level` (0A000), and nothing

@@ -100,6 +100,69 @@ pub(super) fn insert_column_position(sql: &str, column: &str, nth: usize) -> Opt
         .map(|i| i + 1)
 }
 
+/// Where one WITH list defines `name` again: the first name in the text
+/// with the same name before it in its list.
+fn repeated_query_position(sql: &str, name: &str) -> Option<usize> {
+    use spg_sql::lexer::Token;
+    let (tokens, offsets) =
+        spg_sql::lexer::tokenize_with_offsets(sql, spg_sql::lexer::Dialect::PG).ok()?;
+    let word =
+        |i: usize, w: &str| matches!(&tokens[i], Token::Ident(s) if s.eq_ignore_ascii_case(w));
+    // whether the list being read at each depth of parentheses has the name
+    let mut had = vec![false];
+    for i in 0..tokens.len() {
+        match &tokens[i] {
+            Token::LParen => had.push(false),
+            Token::RParen if had.len() > 1 => {
+                had.pop();
+            }
+            Token::Ident(s) | Token::QuotedIdent(s)
+                if s == name
+                    && i > 0
+                    && (tokens[i - 1] == Token::Comma
+                        || word(i - 1, "with")
+                        || word(i - 1, "recursive"))
+                    && defines_query(&tokens[i + 1..]) =>
+            {
+                if std::mem::replace(had.last_mut()?, true) {
+                    return Some(sql[..offsets[i]].chars().count() + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether what follows a name makes it a WITH query's: `AS (`, `AS [NOT]
+/// MATERIALIZED (`, either after a column list.
+fn defines_query(after: &[spg_sql::lexer::Token]) -> bool {
+    use spg_sql::lexer::Token;
+    let columns = match after.first() {
+        Some(Token::LParen) => after.iter().position(|t| *t == Token::RParen),
+        _ => None,
+    };
+    let after = &after[columns.map_or(0, |close| close + 1)..];
+    let materialized =
+        |t: &Token| matches!(t, Token::Ident(s) if s.eq_ignore_ascii_case("materialized"));
+    match after {
+        [Token::As, Token::LParen, ..] => true,
+        [Token::As, m, Token::LParen, ..] | [Token::As, Token::Not, m, Token::LParen, ..] => {
+            materialized(m)
+        }
+        _ => false,
+    }
+}
+
+/// The position of a WITH list's name given twice, a refusal that
+/// states its own code.
+pub(super) fn repeated_query(sql: &str, msg: &str) -> Option<usize> {
+    let name = msg
+        .strip_prefix("WITH query name \"")?
+        .strip_suffix("\" specified more than once")?;
+    repeated_query_position(sql, name)
+}
+
 /// The position of a field target's refusal, by its message: a field the column cannot take,
 /// a column named twice in an INSERT's list, or one its table lacks.
 pub(super) fn message_position(sql: &str, msg: &str) -> Option<usize> {

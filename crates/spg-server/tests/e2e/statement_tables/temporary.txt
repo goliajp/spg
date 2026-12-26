@@ -1,0 +1,107 @@
+## tmpins a block inserts into a temporary table made before it, the other commits between
+C: CREATE TABLE z (i int)
+A: CREATE TEMP TABLE tmp (i int); INSERT INTO tmp VALUES (0)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: INSERT INTO tmp VALUES (1)
+B: INSERT INTO z VALUES (5)
+A: SELECT * FROM tmp ORDER BY i -> 0 | 1
+A: SELECT * FROM z -> 5 || (ok)
+A: COMMIT
+A: SELECT * FROM tmp ORDER BY i -> 0 | 1
+F: (relations) -> public.y:r public.z:r
+F: SELECT * FROM z -> 5
+
+## tmpinsplace a block inserts into a temporary table made before it, the other commits between, the block in place
+C: CREATE TABLE z (i int)
+A: CREATE TEMP TABLE tmp (i int); INSERT INTO tmp VALUES (0)
+A: BEGIN
+A: INSERT INTO tmp VALUES (1)
+B: INSERT INTO z VALUES (5)
+A: SELECT * FROM tmp ORDER BY i -> 0 | 1
+A: SELECT * FROM z -> 5 || (ok)
+A: COMMIT
+A: SELECT * FROM tmp ORDER BY i -> 0 | 1
+F: (relations) -> public.z:r
+F: SELECT * FROM z -> 5
+
+## tmptrunc a block truncates a temporary table made before it, the other commits between
+C: CREATE TABLE z (i int)
+A: CREATE TEMP TABLE tmp (i int); INSERT INTO tmp VALUES (0)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: TRUNCATE tmp
+B: INSERT INTO z VALUES (5)
+A: SELECT * FROM tmp ORDER BY i
+A: SELECT * FROM z -> 5 || (ok)
+A: COMMIT
+A: SELECT * FROM tmp ORDER BY i
+F: (relations) -> public.y:r public.z:r
+F: SELECT * FROM z -> 5
+
+## tmptruncplace a block truncates a temporary table made before it, the other commits between, the block in place
+C: CREATE TABLE z (i int)
+A: CREATE TEMP TABLE tmp (i int); INSERT INTO tmp VALUES (0)
+A: BEGIN
+A: TRUNCATE tmp
+B: INSERT INTO z VALUES (5)
+A: SELECT * FROM tmp ORDER BY i
+A: SELECT * FROM z -> 5 || (ok)
+A: COMMIT
+A: SELECT * FROM tmp ORDER BY i
+F: (relations) -> public.z:r
+F: SELECT * FROM z -> 5
+
+## tmpheld the other holds a temporary table and commits a row; the block must see it at READ COMMITTED
+C: CREATE TABLE z (i int)
+B: CREATE TEMP TABLE tb (i int); INSERT INTO tb VALUES (1)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: SELECT count(*) FROM z -> 0
+B: INSERT INTO z VALUES (5)
+A: SELECT count(*) FROM z -> 1 || 0
+B: INSERT INTO tb VALUES (2)
+A: SELECT count(*) FROM z -> 1 || 0
+A: COMMIT
+B: SELECT * FROM tb ORDER BY i -> 1 | 2
+F: (relations) -> public.y:r public.z:r
+F: SELECT * FROM z -> 5
+
+## tmpheldplace the other holds a temporary table and commits a row; the block must see it at READ COMMITTED, the block in place
+C: CREATE TABLE z (i int)
+B: CREATE TEMP TABLE tb (i int); INSERT INTO tb VALUES (1)
+A: BEGIN
+A: SELECT count(*) FROM z -> 0
+B: INSERT INTO z VALUES (5)
+A: SELECT count(*) FROM z -> 1 || 0
+B: INSERT INTO tb VALUES (2)
+A: SELECT count(*) FROM z -> 1 || 0
+A: COMMIT
+B: SELECT * FROM tb ORDER BY i -> 1 | 2
+F: (relations) -> public.z:r
+F: SELECT * FROM z -> 5
+
+## tmpdrop a block drops a temporary table made before it, the other commits between
+C: CREATE TABLE z (i int)
+A: CREATE TEMP TABLE tmp (i int); INSERT INTO tmp VALUES (0)
+A: BEGIN
+A: CREATE TABLE y (i int)
+A: DROP TABLE tmp
+B: INSERT INTO z VALUES (5)
+A: SELECT * FROM z -> 5 || (ok)
+A: COMMIT
+A: SELECT * FROM tmp ORDER BY i -> ERROR:  relation "tmp" does not exist at character 15
+F: (relations) -> public.y:r public.z:r
+F: SELECT * FROM z -> 5
+
+## tmpdropplace a block drops a temporary table made before it, the other commits between, the block in place
+C: CREATE TABLE z (i int)
+A: CREATE TEMP TABLE tmp (i int); INSERT INTO tmp VALUES (0)
+A: BEGIN
+A: DROP TABLE tmp
+B: INSERT INTO z VALUES (5)
+A: SELECT * FROM z -> 5 || (ok)
+A: COMMIT
+A: SELECT * FROM tmp ORDER BY i -> ERROR:  relation "tmp" does not exist at character 15
+F: (relations) -> public.z:r
+F: SELECT * FROM z -> 5
