@@ -704,9 +704,9 @@ struct TxState {
     /// The TX's shadow copy of the catalog: cloned from `Engine.catalog` at
     /// BEGIN, written by the TX, installed over it at COMMIT.
     catalog: Catalog,
-    /// 9.2.0 — the committed catalog `catalog` was last aligned with (at
-    /// BEGIN, then at each rebase). COMMIT merges the registries outside
-    /// the table map three ways against it.
+    /// 9.2.0 — what `catalog` has of the committed catalog: as of BEGIN, the move onto a copy, a
+    /// rebase, a table's fold; may be newer than `rebased_at_epoch`. COMMIT merges the registries
+    /// three ways against it and folds each table that is no longer this one.
     aligned: Catalog,
     /// 9.2.0 — the committed user store `users` was copied from.
     users_start: Option<alloc::sync::Arc<crate::users::UserStore>>,

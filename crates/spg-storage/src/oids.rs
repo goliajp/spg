@@ -272,6 +272,18 @@ impl Catalog {
         self.oids.make_mut().extend(adopted);
     }
 
+    /// Whether both catalogs hold the same tables under the same keys, each
+    /// the one shared value: nobody wrote a table of one, made one or dropped
+    /// one since they were one catalog. A table is only changed after a copy
+    /// of a value that is shared.
+    #[must_use]
+    pub fn same_tables(&self, other: &Self) -> bool {
+        self.by_name.len() == other.by_name.len()
+            && (self.by_name.iter().zip(other.by_name.iter())).all(|((a, &i), (b, &j))| {
+                a == b && alloc::sync::Arc::ptr_eq(&self.tables[i], &other.tables[j])
+            })
+    }
+
     /// Forget every per-table entry of the table numbered `table_oid`.
     pub(crate) fn forget_table_children(&mut self, table_oid: u32) {
         let prefix = alloc::format!("{table_oid}/");
@@ -369,6 +381,37 @@ mod tests {
         assert_eq!(c.oid_of(OidClass::Type, "aa"), Some(50_001));
         assert_eq!(c.oid_of(OidClass::Type, "eb"), Some(50_003));
         assert!(!c.renumber_legacy(), "only once");
+    }
+
+    fn table(name: &str) -> crate::TableSchema {
+        crate::TableSchema::new(name, Vec::new())
+    }
+
+    #[test]
+    fn a_table_written_made_or_dropped_on_either_side_is_not_the_same() {
+        let mut start = Catalog::new();
+        start.create_table(table("a")).unwrap();
+        start.create_table(table("b")).unwrap();
+        let differs = |change: &dyn Fn(&mut Catalog)| {
+            let mut changed = start.clone();
+            assert!(changed.same_tables(&start) && start.same_tables(&changed));
+            change(&mut changed);
+            assert_eq!(changed.same_tables(&start), start.same_tables(&changed));
+            !changed.same_tables(&start)
+        };
+        assert!(differs(&|c| {
+            c.get_by_key_mut("a").unwrap();
+        }));
+        assert!(differs(&|c| c.create_table(table("c")).unwrap()));
+        assert!(differs(&|c| assert!(c.drop_table_by_key("b"))));
+        // as many tables as before, one of them another's
+        assert!(differs(&|c| {
+            assert!(c.drop_table_by_key("b"));
+            c.create_table(table("b")).unwrap();
+        }));
+        assert!(!differs(&|c| {
+            c.create_enum_type(enum_def("e")).unwrap();
+        }));
     }
 
     #[test]

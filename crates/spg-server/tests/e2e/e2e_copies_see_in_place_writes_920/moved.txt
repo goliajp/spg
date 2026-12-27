@@ -1,0 +1,187 @@
+# m/A REPEATABLE READ writes t in place and then on a copy, alone
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO t VALUES (5, 1) => INSERT 0 1
+A UPDATE t SET j = 7 WHERE i = 4 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,7) (5,1)
+
+# m/A REPEATABLE READ writes t, B updates a row, A goes on in a copy
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO t VALUES (5, 1) => INSERT 0 1
+A UPDATE t SET j = 7 WHERE i = 4 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,100) (2,2) (3,3) (4,7) (5,1)
+
+# m/B updates a row, A REPEATABLE READ goes on in a copy and updates it
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A SELECT nextval('s') => (1) SELECT 1
+A UPDATE t SET j = 5 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,100) (2,2) (3,3)
+
+# m/A REPEATABLE READ goes on in a copy, B updates a row, A updates it
+40001 may come at COMMIT
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 5 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,100) (2,2) (3,3)
+
+# m/B updates a row, A REPEATABLE READ goes on in a copy and deletes it
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A SELECT nextval('s') => (1) SELECT 1
+A DELETE FROM t WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,100) (2,2) (3,3)
+
+# m/A REPEATABLE READ goes on in a copy, B updates a row, A deletes it
+40001 may come at COMMIT
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A DELETE FROM t WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,100) (2,2) (3,3)
+
+# m/A REPEATABLE READ writes t, C makes a table, A makes one: their numbers
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+C CREATE TABLE g (id int PRIMARY KEY) => CREATE TABLE
+A CREATE TABLE x (i int) => CREATE TABLE
+A COMMIT => COMMIT
+? SELECT relname, oid::int8 - (SELECT oid::int8 FROM pg_class WHERE relname = 'o') FROM pg_class WHERE relname IN ('g', 'o', 'x') ORDER BY 1 => (g,3) (o,0) (x,9)
+
+# m/A READ COMMITTED writes t in place and then on a copy, alone
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO t VALUES (5, 1) => INSERT 0 1
+A UPDATE t SET j = 7 WHERE i = 4 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,7) (5,1)
+
+# m/A READ COMMITTED writes t, B updates a row, A goes on in a copy
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO t VALUES (5, 1) => INSERT 0 1
+A UPDATE t SET j = 7 WHERE i = 4 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,100) (2,2) (3,3) (4,7) (5,1)
+
+# m/A READ COMMITTED writes t, C adds a column to o, A goes on in a copy and writes o
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+C ALTER TABLE o ADD COLUMN k int => ALTER TABLE
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO o VALUES (1) => INSERT 0 1
+A INSERT INTO t VALUES (5, 1) => INSERT 0 1
+A UPDATE t SET j = 7 WHERE i = 4 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,7) (5,1)
+? SELECT i, k FROM o => (1,NULL)
+
+# m/B updates a row, A READ COMMITTED goes on in a copy and updates it
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A SELECT nextval('s') => (1) SELECT 1
+A UPDATE t SET j = 5 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,5) (2,2) (3,3) (4,1)
+
+# m/A READ COMMITTED goes on in a copy, B updates a row, A updates it
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 5 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,5) (2,2) (3,3) (4,1)
+
+# m/B updates a row, A READ COMMITTED goes on in a copy and deletes it
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A SELECT nextval('s') => (1) SELECT 1
+A DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,1)
+
+# m/A READ COMMITTED goes on in a copy, B updates a row, A deletes it
+setup primary key
+- CREATE SEQUENCE s
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 100 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,1)
+
+# m/A READ COMMITTED writes t, C makes a table, A makes one: their numbers
+setup primary key
+A BEGIN => BEGIN
+A INSERT INTO t VALUES (4, 1) => INSERT 0 1
+C CREATE TABLE g (id int PRIMARY KEY) => CREATE TABLE
+A CREATE TABLE x (i int) => CREATE TABLE
+A COMMIT => COMMIT
+? SELECT relname, oid::int8 - (SELECT oid::int8 FROM pg_class WHERE relname = 'o') FROM pg_class WHERE relname IN ('g', 'o', 'x') ORDER BY 1 => (g,3) (o,0) (x,9)

@@ -190,10 +190,8 @@ impl crate::Engine {
         if !self.mvcc_inplace {
             return;
         }
-        // 9.2.0 (N4) — and the transaction writes the committed tables
-        // itself: no copy of the database, so no rebase and nothing to
-        // install. (A MySQL session's statement-level rollback is a copy of
-        // its transaction; it keeps the copy.)
+        // The transaction writes the committed tables itself: no copy, no
+        // rebase. (A MySQL session undoes a statement by its copy.)
         let mysql = self.sess().speaks_mysql;
         if let Some(st) = self.tx_catalogs.get_mut(&tx)
             && !core::mem::replace(&mut st.row_redo_settled, true)
@@ -228,6 +226,8 @@ impl crate::Engine {
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             st.rebase_poisoned = true;
             if let Some(copy) = copy {
+                // not its own changes; COMMIT looks for what others commit later
+                st.aligned = copy.clone();
                 (st.in_place, st.catalog) = (false, copy);
             }
         }

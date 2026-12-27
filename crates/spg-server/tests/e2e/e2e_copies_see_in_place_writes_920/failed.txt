@@ -1,0 +1,263 @@
+# f/READ COMMITTED, duplicate key, in place, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, duplicate key, in place, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, duplicate key, moved, then the error, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, duplicate key, moved, then the error, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, duplicate key, moved, written on both, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (6) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, duplicate key, moved, written on both, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (6) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, duplicate key, an update and a delete, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A UPDATE w SET i = 20 WHERE i = 2 => UPDATE 1
+A DELETE FROM w WHERE i = 3 => DELETE 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, duplicate key, an update and a delete, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A UPDATE w SET i = 20 WHERE i = 2 => UPDATE 1
+A DELETE FROM w WHERE i = 3 => DELETE 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, the second row of an INSERT, in place, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, the second row of an INSERT, moved, then the error, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, the second row of an INSERT, moved, written on both, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (6) => INSERT 0 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/READ COMMITTED, the second row of an INSERT, an update and a delete, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A UPDATE w SET i = 20 WHERE i = 2 => UPDATE 1
+A DELETE FROM w WHERE i = 3 => DELETE 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, in place, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, in place, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, moved, then the error, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, moved, then the error, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, moved, written on both, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (6) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, moved, written on both, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (6) => INSERT 0 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, an update and a delete, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A UPDATE w SET i = 20 WHERE i = 2 => UPDATE 1
+A DELETE FROM w WHERE i = 3 => DELETE 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, duplicate key, an update and a delete, ROLLBACK
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A UPDATE w SET i = 20 WHERE i = 2 => UPDATE 1
+A DELETE FROM w WHERE i = 3 => DELETE 1
+A INSERT INTO w VALUES (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A ROLLBACK => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, the second row of an INSERT, in place, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, the second row of an INSERT, moved, then the error, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, the second row of an INSERT, moved, written on both, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+A INSERT INTO w VALUES (6) => INSERT 0 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)
+
+# f/REPEATABLE READ, the second row of an INSERT, an update and a delete, COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- INSERT INTO w VALUES (1), (2), (3)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A UPDATE w SET i = 20 WHERE i = 2 => UPDATE 1
+A DELETE FROM w WHERE i = 3 => DELETE 1
+A INSERT INTO w VALUES (5), (1) => ERROR 23505 duplicate key value violates unique constraint "w_pkey"
+A COMMIT => ROLLBACK
+? SELECT i FROM w ORDER BY i => (1) (2) (3)

@@ -1,0 +1,468 @@
+# f/B DELETE, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE extended, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+Bx DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE extended, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+Bx DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE extended, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+Bx DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE extended, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+Bx DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE delete, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN DELETE => MERGE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE delete, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN DELETE => MERGE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE delete, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN DELETE => MERGE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE delete, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN DELETE => MERGE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE update, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN UPDATE SET j = 10 => MERGE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE update, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN UPDATE SET j = 10 => MERGE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE update, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN UPDATE SET j = 10 => MERGE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B MERGE update, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B MERGE INTO t USING (VALUES (1)) s(k) ON t.i = s.k WHEN MATCHED THEN UPDATE SET j = 10 => MERGE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE USING, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t USING u WHERE t.i = u.i AND u.i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE USING, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t USING u WHERE t.i = u.i AND u.i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE USING, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t USING u WHERE t.i = u.i AND u.i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE USING, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t USING u WHERE t.i = u.i AND u.i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE FROM, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 FROM u WHERE t.i = u.i AND u.i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE FROM, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 FROM u WHERE t.i = u.i AND u.i = 1 => UPDATE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE of the key, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET i = 11 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (11,1)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE of the key, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET i = 11 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (11,1)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE of the key, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET i = 11 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (11,1)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE of the key, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET i = 11 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (11,1)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE with a CTE, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 1 AS k) UPDATE t SET j = 10 WHERE i IN (SELECT k FROM c) => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE with a CTE, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 1 AS k) UPDATE t SET j = 10 WHERE i IN (SELECT k FROM c) => UPDATE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE with a CTE, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 1 AS k) UPDATE t SET j = 10 WHERE i IN (SELECT k FROM c) => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B UPDATE with a CTE, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 1 AS k) UPDATE t SET j = 10 WHERE i IN (SELECT k FROM c) => UPDATE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B INSERT with a CTE, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 12 AS k) INSERT INTO t SELECT k, k FROM c => INSERT 0 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (12,12)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B INSERT with a CTE, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 12 AS k) INSERT INTO t SELECT k, k FROM c => INSERT 0 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (12,12)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B INSERT with a CTE, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 12 AS k) INSERT INTO t SELECT k, k FROM c => INSERT 0 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (12,12)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B INSERT with a CTE, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH c AS (SELECT 12 AS k) INSERT INTO t SELECT k, k FROM c => INSERT 0 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (12,12)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE in a CTE, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH d AS (DELETE FROM t WHERE i = 1 RETURNING i) SELECT count(*) FROM d => (1) SELECT 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE in a CTE, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH d AS (DELETE FROM t WHERE i = 1 RETURNING i) SELECT count(*) FROM d => (1) SELECT 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE in a CTE, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH d AS (DELETE FROM t WHERE i = 1 RETURNING i) SELECT count(*) FROM d => (1) SELECT 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B DELETE in a CTE, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B WITH d AS (DELETE FROM t WHERE i = 1 RETURNING i) SELECT count(*) FROM d => (1) SELECT 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/B FOR UPDATE then DELETE, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B SELECT * FROM t WHERE i = 1 FOR UPDATE => (1,1) SELECT 1
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)

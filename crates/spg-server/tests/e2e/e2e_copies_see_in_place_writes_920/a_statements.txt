@@ -1,0 +1,459 @@
+# f/A SERIALIZABLE, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL SERIALIZABLE => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SERIALIZABLE, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL SERIALIZABLE => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SERIALIZABLE, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL SERIALIZABLE => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SERIALIZABLE, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL SERIALIZABLE => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT before the DDL, no key, B commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SAVEPOINT s => SAVEPOINT
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT before the DDL, no key, A commits first
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SAVEPOINT s => SAVEPOINT
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT before the DDL, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SAVEPOINT s => SAVEPOINT
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SAVEPOINT before the DDL, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SAVEPOINT s => SAVEPOINT
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SET TRANSACTION, primary key, B commits first
+setup primary key
+A BEGIN => BEGIN
+As SET TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A SET TRANSACTION, primary key, A commits first
+setup primary key
+A BEGIN => BEGIN
+As SET TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A DO, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+As DO $$ BEGIN INSERT INTO o VALUES (1); END $$ => DO
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A DO, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+As DO $$ BEGIN INSERT INTO o VALUES (1); END $$ => DO
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A TRUNCATE o, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A TRUNCATE o => TRUNCATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A TRUNCATE o, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A TRUNCATE o => TRUNCATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A COPY o, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A COPY o (i) FROM STDIN <- 5 => COPY 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A COPY o, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A COPY o (i) FROM STDIN <- 5 => COPY 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A GRANT on o, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A GRANT SELECT ON o TO PUBLIC => GRANT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A GRANT on o, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A GRANT SELECT ON o TO PUBLIC => GRANT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A COMMENT, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A COMMENT ON TABLE o IS 'x' => COMMENT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A COMMENT, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A COMMENT ON TABLE o IS 'x' => COMMENT
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A serial row, primary key, B commits first
+setup primary key
+- CREATE TABLE sr (i serial)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO sr DEFAULT VALUES => INSERT 0 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A serial row, primary key, A commits first
+setup primary key
+- CREATE TABLE sr (i serial)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO sr DEFAULT VALUES => INSERT 0 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A nextval, primary key, B commits first
+setup primary key
+- CREATE SEQUENCE sq
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SELECT nextval('sq') => (1) SELECT 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A nextval, primary key, A commits first
+setup primary key
+- CREATE SEQUENCE sq
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SELECT nextval('sq') => (1) SELECT 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A function that writes, primary key, B commits first
+setup primary key
+- CREATE FUNCTION f() RETURNS void AS $$ INSERT INTO o VALUES (1) $$ LANGUAGE sql
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SELECT 1 FROM f() => (1) SELECT 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A function that writes, primary key, A commits first
+setup primary key
+- CREATE FUNCTION f() RETURNS void AS $$ INSERT INTO o VALUES (1) $$ LANGUAGE sql
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SELECT 1 FROM f() => (1) SELECT 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A cursor, primary key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+As DECLARE c CURSOR FOR SELECT * FROM o => DECLARE CURSOR
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A cursor, primary key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+As DECLARE c CURSOR FOR SELECT * FROM o => DECLARE CURSOR
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A two tables in one DELETE, primary key, B commits first
+setup primary key
+- CREATE TABLE p (i int PRIMARY KEY)
+- CREATE TABLE q (i int REFERENCES p ON DELETE CASCADE)
+- INSERT INTO p VALUES (1)
+- INSERT INTO q VALUES (1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A DELETE FROM p WHERE i = 1 => DELETE 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A two tables in one DELETE, primary key, A commits first
+setup primary key
+- CREATE TABLE p (i int PRIMARY KEY)
+- CREATE TABLE q (i int REFERENCES p ON DELETE CASCADE)
+- INSERT INTO p VALUES (1)
+- INSERT INTO q VALUES (1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A DELETE FROM p WHERE i = 1 => DELETE 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A serial column of t itself, primary key, B commits first
+setup primary key
+- CREATE SEQUENCE sq START 50
+- ALTER TABLE t ALTER i SET DEFAULT nextval('sq')
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t (j) VALUES (8) => INSERT 0 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (50,8)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# f/A serial column of t itself, primary key, A commits first
+setup primary key
+- CREATE SEQUENCE sq START 50
+- ALTER TABLE t ALTER i SET DEFAULT nextval('sq')
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t (j) VALUES (8) => INSERT 0 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (50,8)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)

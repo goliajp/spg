@@ -297,6 +297,7 @@ impl Engine {
         let pairs = st.update_pairs.clone();
         let mut fresh = st.catalog.clone();
         let mut edited_tables = Vec::new();
+        let mut taken_in = Vec::new();
         for (key, now, mut ws, cluster_index_oid) in work {
             let mut table = (*now).clone();
             if let (Some(base), Some(mine)) =
@@ -312,8 +313,9 @@ impl Engine {
                 && let Some(table) = fresh.get_by_key_mut(&key)
             {
                 edits.apply(table, cluster_index_oid);
-                edited_tables.push(key);
+                edited_tables.push(key.clone());
             }
+            taken_in.push((key, now));
         }
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             for key in edited_tables {
@@ -324,6 +326,9 @@ impl Engine {
                 }
             }
             st.catalog = fresh;
+            for (key, now) in taken_in {
+                st.aligned.set_table_arc_by_key(&key, now);
+            }
         }
         Ok(())
     }

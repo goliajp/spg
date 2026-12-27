@@ -1,0 +1,431 @@
+# deleted/REPEATABLE READ, no key, B deletes, A inserts into t, B commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, no key, B deletes, A inserts into t, A commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, no key, B deletes, A updates row 3 of t, B commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE t SET j = 30 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,30)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, no key, B deletes, A updates row 3 of t, A commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE t SET j = 30 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,30)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, no key, B updates, A inserts into t, B commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, no key, B updates, A inserts into t, A commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, no key, B updates, A updates row 3 of t, B commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE t SET j = 30 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,30)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, no key, B updates, A updates row 3 of t, A commits first, A made a table before
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE t SET j = 30 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,30)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, primary key, B deletes, A inserts into t, B commits first, A made a table before
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, primary key, B deletes, A inserts into t, A commits first, A made a table before
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, primary key, B deletes, A updates row 3 of t, B commits first, A made a table before
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE t SET j = 30 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,30)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted/REPEATABLE READ, primary key, B deletes, A updates row 3 of t, A commits first, A made a table before
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE t SET j = 30 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,30)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, B commits first, CREATE TABLE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, B commits first, CREATE TEMP TABLE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TEMP TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, B commits first, CREATE INDEX
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE INDEX oi ON o (i) => CREATE INDEX
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, B commits first, ALTER TABLE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A ALTER TABLE o ADD COLUMN w int => ALTER TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, B commits first, CREATE VIEW
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE VIEW v AS SELECT 1 AS a => CREATE VIEW
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, B commits first, CREATE SEQUENCE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE SEQUENCE sq => CREATE SEQUENCE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, A commits first, CREATE TABLE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, A commits first, CREATE TEMP TABLE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TEMP TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, A commits first, CREATE INDEX
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE INDEX oi ON o (i) => CREATE INDEX
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, A commits first, ALTER TABLE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A ALTER TABLE o ADD COLUMN w int => ALTER TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, A commits first, CREATE VIEW
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE VIEW v AS SELECT 1 AS a => CREATE VIEW
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, no key, B deletes, A inserts into t, A commits first, CREATE SEQUENCE
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE SEQUENCE sq => CREATE SEQUENCE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, B commits first, CREATE TABLE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, B commits first, CREATE TEMP TABLE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TEMP TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, B commits first, CREATE INDEX
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE INDEX oi ON o (i) => CREATE INDEX
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, B commits first, ALTER TABLE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A ALTER TABLE o ADD COLUMN w int => ALTER TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, B commits first, CREATE VIEW
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE VIEW v AS SELECT 1 AS a => CREATE VIEW
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, B commits first, CREATE SEQUENCE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE SEQUENCE sq => CREATE SEQUENCE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, A commits first, CREATE TABLE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, A commits first, CREATE TEMP TABLE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TEMP TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, A commits first, CREATE INDEX
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE INDEX oi ON o (i) => CREATE INDEX
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, A commits first, ALTER TABLE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A ALTER TABLE o ADD COLUMN w int => ALTER TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, A commits first, CREATE VIEW
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE VIEW v AS SELECT 1 AS a => CREATE VIEW
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+
+# deleted-more/REPEATABLE READ, primary key, B deletes, A inserts into t, A commits first, CREATE SEQUENCE
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE SEQUENCE sq => CREATE SEQUENCE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none

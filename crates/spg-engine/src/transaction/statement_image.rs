@@ -87,7 +87,7 @@ impl Engine {
         };
         st.cached_snapshot = None;
         // a copy made at BEGIN takes what committed before the snapshot
-        self.maybe_rc_rebase()?;
+        self.maybe_rc_rebase(false)?;
         let commit_seq = self.shared.commits.lock().seq;
         // the snapshot it held is gone
         self.release_floor(tx);

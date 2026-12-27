@@ -1,0 +1,244 @@
+# p/A inserts through the parent, B deletes through the parent, B commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (4,4) (101,1)
+
+# p/A inserts through the parent, B deletes in the partition, B commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt1 WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (4,4) (101,1)
+
+# p/A inserts through the parent, B deletes no key in the WHERE, B commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE j = 2 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (1,1) (3,3) (4,4) (101,1)
+
+# p/A inserts into the other partition, B deletes through the parent, B commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (104, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (101,1) (104,4)
+
+# p/A inserts through the parent, B deletes through the parent, A commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (4,4) (101,1)
+
+# p/A inserts through the parent, B deletes in the partition, A commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt1 WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (4,4) (101,1)
+
+# p/A inserts through the parent, B deletes no key in the WHERE, A commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE j = 2 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (1,1) (3,3) (4,4) (101,1)
+
+# p/A inserts into the other partition, B deletes through the parent, A commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt VALUES (104, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (101,1) (104,4)
+
+# w/A RR on a copy waits for a table B locked, B deleted a row of t
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B LOCK TABLE o IN ACCESS EXCLUSIVE MODE => LOCK TABLE
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A INSERT INTO o VALUES (1) => WAITS
+B COMMIT => COMMIT
+A => INSERT 0 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# w/A RC on a copy waits for a table B locked, B deleted a row of t
+setup primary key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B LOCK TABLE o IN ACCESS EXCLUSIVE MODE => LOCK TABLE
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A INSERT INTO o VALUES (1) => WAITS
+B COMMIT => COMMIT
+A => INSERT 0 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# c/control, plain t, A inserts, B deletes by key, B commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# p/A updates a row of the partition, B deletes another through the parent, B commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE pt SET j = 9 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,9) (101,1)
+
+# p/A inserts into the partition by its name, B deletes in the partition, B commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt1 VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt1 WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (4,4) (101,1)
+
+# c/control, plain t, A inserts, B deletes by key, A commits first
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# p/A updates a row of the partition, B deletes another through the parent, A commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A UPDATE pt SET j = 9 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+B DELETE FROM pt WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,9) (101,1)
+
+# p/A inserts into the partition by its name, B deletes in the partition, A commits first
+setup primary key
+- CREATE TABLE pt (i int PRIMARY KEY, j int) PARTITION BY RANGE (i)
+- CREATE TABLE pt1 PARTITION OF pt FOR VALUES FROM (0) TO (100)
+- CREATE TABLE pt2 PARTITION OF pt FOR VALUES FROM (100) TO (200)
+- INSERT INTO pt VALUES (1, 1), (2, 2), (3, 3), (101, 1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO pt1 VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM pt1 WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM pt ORDER BY i, j => (2,2) (3,3) (4,4) (101,1)
+
+# w/A RC on a copy waits for the row B updates, B also deleted a row of t
+setup primary key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE u SET j = 20 WHERE i = 2 => UPDATE 1
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A UPDATE u SET j = j + 1 WHERE i = 2 => WAITS
+B COMMIT => COMMIT
+A => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,21) (3,3)

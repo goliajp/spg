@@ -1450,7 +1450,7 @@ impl Engine {
             // v7.37.17 (E4 r3) — a unique-key collision found while rebasing fails THIS statement
             // with 40001 (the tx aborts via the standard failed-statement path below, like PG's
             // in-statement 23505 after the lock wait).
-            self.maybe_rc_rebase()?;
+            self.maybe_rc_rebase(false)?;
         }
         let statement_image = self.statement_image(&stmt, facts.as_ref());
         let reads = self.statement_reads(&stmt);

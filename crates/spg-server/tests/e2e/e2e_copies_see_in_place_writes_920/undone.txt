@@ -1,0 +1,77 @@
+# u/B's UPDATE fails and its block is given up, A commits then
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET i = 3 WHERE i IN (1, 2) => ERROR 23505 duplicate key value violates unique constraint "t_pkey"
+A COMMIT => COMMIT
+B ROLLBACK => ROLLBACK
+C UPDATE t SET j = 77 WHERE i = 1 => UPDATE 1
+? SELECT i, j FROM t ORDER BY i, j => (1,77) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# u/B's INSERT fails under a savepoint after B's DELETE, A commits then
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B SAVEPOINT s => SAVEPOINT
+B INSERT INTO t VALUES (7, 7), (2, 0) => ERROR 23505 duplicate key value violates unique constraint "t_pkey"
+B ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+C INSERT INTO t VALUES (7, 70) => INSERT 0 1
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (7,70)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# u/B's DELETE is undone when its savepoint's next statement fails, the copy holds its mark, A commits then
+setup primary key
+B BEGIN => BEGIN
+B SAVEPOINT s => SAVEPOINT
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B INSERT INTO t VALUES (2, 0) => ERROR 23505 duplicate key value violates unique constraint "t_pkey"
+B ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+C SELECT i FROM t ORDER BY i => (1) (2) (3) (4) SELECT 4
+B COMMIT => COMMIT
+C UPDATE t SET j = 77 WHERE i = 1 => UPDATE 1
+? SELECT i, j FROM t ORDER BY i, j => (1,77) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# u/B's DELETE gives up waiting for C's row, the copy was made while it waited, A commits then
+setup primary key
+C BEGIN => BEGIN
+C UPDATE t SET j = 33 WHERE i = 3 => UPDATE 1
+B BEGIN => BEGIN
+Bs SET lock_timeout = '4s' => SET
+B DELETE FROM t WHERE i IN (1, 3) => WAITS
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B => ERROR 55P03 canceling statement due to lock timeout
+A COMMIT => COMMIT
+B ROLLBACK => ROLLBACK
+C COMMIT => COMMIT
+C UPDATE t SET j = 77 WHERE i = 1 => UPDATE 1
+? SELECT i, j FROM t ORDER BY i, j => (1,77) (2,2) (3,33) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# u/B's second statement fails and its block is given up at COMMIT, A commits before
+setup primary key
+- CREATE SEQUENCE sq
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A SELECT nextval('sq') => (1) SELECT 1
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B UPDATE t SET i = 3 WHERE i = 2 => ERROR 23505 duplicate key value violates unique constraint "t_pkey"
+A COMMIT => COMMIT
+B COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)

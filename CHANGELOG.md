@@ -571,6 +571,15 @@ the current build; this file is a release-organized view.
   row in the other. They now wait only for locks on their own table, as in
   PostgreSQL 18.6. No release had the first; it came with this release's
   table locks.
+- Two transaction blocks may change different rows of one table while one of
+  them also runs DDL, takes a number from a sequence, or grants a right. Both
+  changes are there after the two COMMITs, whichever block commits first, and
+  after a restart and on a follower too, as in PostgreSQL 18.6. This holds for
+  a REPEATABLE READ and a SERIALIZABLE block, and for a MySQL session at READ
+  COMMITTED, whose COMMIT also leaves alone the tables it did not name. If a
+  REPEATABLE READ block of this kind changes a row that another session
+  changed after the block began, its COMMIT may be what answers with SQLSTATE
+  40001, where PostgreSQL's statement does.
 - A transaction block that ran DDL no longer undoes what other sessions
   commit meanwhile to tables it did not touch. This happened to a table named
   in a `CREATE TABLE IF NOT EXISTS` that the block skipped because the table

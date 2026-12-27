@@ -1,7 +1,9 @@
 //! What a test process leaves behind: scratch directories, and servers a
 //! failed test never killed.
 
-use std::process::Child;
+use std::io::Write;
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, SystemTime};
 
@@ -76,6 +78,70 @@ pub fn kill_at_exit(child: &Child) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .push(child.id());
+    if let Some(watch) = WATCH.get() {
+        watch.record(child.id());
+    }
+}
+
+/// `atexit` does not run in a process that a signal ends. After this call a
+/// shell waits for this process to be gone, in a process group of its own,
+/// and ends each server started since whose pid still has the start time it
+/// was written down with.
+pub fn end_servers_if_broken_off() {
+    let _ = WATCH.get_or_init(Watch::start);
+}
+
+static WATCH: OnceLock<Watch> = OnceLock::new();
+
+struct Watch {
+    servers: Mutex<std::fs::File>,
+    /// Its standard input ends when this process is gone.
+    _shell: Child,
+}
+
+/// `$1` holds a line `<pid> <start time>` for each server.
+const END_WHAT_IS_LEFT: &str = r#"cat > /dev/null
+while read -r pid since; do
+  [ "$pid" -gt 1 ] && kill -0 "$pid" 2> /dev/null || continue
+  now=$(echo $(ps -o lstart= -p "$pid"))
+  [ "$now" = "$since" ] && kill -9 "$pid"
+done < "$1"
+rm -f "${1:?}""#;
+
+impl Watch {
+    fn start() -> Self {
+        let servers = std::env::temp_dir().join("spg-tests");
+        std::fs::create_dir_all(&servers).unwrap();
+        let servers = servers.join(format!("servers-{}", std::process::id()));
+        let file = std::fs::File::create(&servers).unwrap();
+        let shell = Command::new("sh")
+            .args(["-c", END_WHAT_IS_LEFT, "sh"])
+            .arg(&servers)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        Self {
+            servers: Mutex::new(file),
+            _shell: shell,
+        }
+    }
+
+    fn record(&self, pid: u32) {
+        let out = Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        let since = String::from_utf8_lossy(&out.stdout);
+        let since = since.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut file = self
+            .servers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        writeln!(file, "{pid} {since}").unwrap();
+    }
 }
 
 extern "C" fn kill_what_is_left() {

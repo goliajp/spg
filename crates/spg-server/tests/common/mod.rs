@@ -42,7 +42,7 @@
     clippy::fn_params_excessive_bools
 )]
 
-mod cleanup;
+pub mod cleanup;
 pub use cleanup::tmp_base;
 
 use std::io::{BufRead, BufReader, Read};

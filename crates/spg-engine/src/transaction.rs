@@ -316,7 +316,10 @@ impl Engine {
     /// keys collide with a concurrently-committed writer (E4 round 3): the tx's insert already ran
     /// against its old view and can't be un-run, so the statement (or COMMIT) fails with 40001 and
     /// the client retries — first-committer-wins, like the FK path.
-    pub(crate) fn maybe_rc_rebase(&mut self) -> Result<(), EngineError> {
+    ///
+    /// A block open elsewhere writes rows in place without moving the epoch, and `at_commit` the
+    /// whole copy is installed over them: then the tables must be the ones it was made from too.
+    pub(crate) fn maybe_rc_rebase(&mut self, at_commit: bool) -> Result<(), EngineError> {
         // Gate-off (legacy physical-delete) writes carry NO version stamps, so the write-set is
         // unextractable — a rebase would silently lose the tx's own writes. Keep the frozen SI
         // view, which IS the legacy behaviour.
@@ -329,21 +332,18 @@ impl Engine {
         let Some(state) = self.tx_catalogs.get(&tx_id) else {
             return Ok(());
         };
-        // 7.38.1 S2.1 — no `stmts_run == 0` early-out: the base can move between BEGIN and the
-        // first statement (a row-lock wait makes that routine), and the epoch gate below answers
-        // that exactly. 9.2.0 (N4) — an in-place transaction has no copy to rebase: it reads the
-        // committed database itself.
+        // An in-place transaction has no copy to rebase: it reads the committed database itself.
+        // (The base can move before the first statement too: the gate below answers that.)
         if state.cached_snapshot.is_some() || state.in_place {
             return Ok(());
         }
         if state.rebase_poisoned {
             return self.refresh_copy();
         }
-        // r196 — epoch gate: nothing committed to the base since this tx's last rebase (or its
-        // BEGIN), so the rebase — whose write-set extraction full-scans every touched table — would
-        // fold nothing. This was ~200 µs per in-tx statement on a 20k-row table (the wire panel's
-        // tx_batch 2.8×).
-        if state.rebased_at_epoch == self.world.commit_epoch {
+        // the rebase scans every touched table: only when something was committed since the last
+        if state.rebased_at_epoch == self.world.commit_epoch
+            && (!at_commit || state.aligned.same_tables(&self.world.catalog))
+        {
             return Ok(());
         }
         let Some(&v) = self.tx_writer_versions.get(&tx_id) else {
@@ -577,7 +577,7 @@ impl Engine {
         // fails the COMMIT with 40001, rolling the tx back (PG: a failed COMMIT ends the
         // transaction).
         if let Err(e) = self
-            .maybe_rc_rebase()
+            .maybe_rc_rebase(true)
             .and_then(|()| self.bring_copy_to_commit())
         {
             let tx_id = self
@@ -1045,8 +1045,8 @@ impl Engine {
             if table_merge {
                 // r1059 — merge FROM the shadow, which carries the tx's
                 // own DDL of every kind; relations it did NOT touch come
-                // from the latest base (or go, if a neighbour dropped
-                // them). Live sequence VALUES are restored right below.
+                // from the latest base (or go, if a neighbour dropped them).
+                debug_assert_eq!(self.installed_over_unseen_rows(&state), None);
                 let dirty = state.catalog.dirty_tables().clone();
                 let mut merged = state.catalog;
                 for name in self.world.catalog.table_names() {

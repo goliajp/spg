@@ -7,9 +7,10 @@
 //! COMMIT, as a serialization failure, where PostgreSQL refuses the
 //! INSERT itself with a unique violation.
 
-use alloc::vec::Vec;
+use alloc::string::String;
+use alloc::sync::Arc;
 
-use crate::{Engine, EngineError};
+use crate::{Engine, EngineError, TxState};
 
 impl Engine {
     /// Before COMMIT installs a transaction's copy: what others committed
@@ -17,21 +18,39 @@ impl Engine {
     /// not written too, which its foreign keys are checked against.
     pub(crate) fn bring_copy_to_commit(&mut self) -> Result<(), EngineError> {
         if self.keeps_one_snapshot()
-            && let Some(st) = self.current_tx.and_then(|tx| self.tx_catalogs.get(&tx))
-            && st.rebase_poisoned
-            && !st.in_place
+            && (self.current_tx.and_then(|tx| self.tx_catalogs.get(&tx)))
+                .is_some_and(|st| st.rebase_poisoned && !st.in_place)
         {
-            let metadata_tables: Vec<_> = st
-                .table_metadata
-                .keys()
-                .filter(|key| !st.exclusive_tables.contains(*key))
-                .cloned()
-                .collect();
             self.refresh_copy()?;
-            // open row writers can change these tables without advancing the commit epoch
-            return self.fold_committed_rows_into_copy(Some(&metadata_tables));
+            // open writers of rows change the tables without advancing the
+            // commit epoch: the fold below finds what they stamped
         }
         self.fold_committed_rows_into_copy(None)
+    }
+
+    /// A table that a COMMIT is about to install over rows its copy never
+    /// took in; there is none after [`Self::bring_copy_to_commit`]. A table
+    /// the copy wrote was made again from the committed one, is still based
+    /// on it, is locked against every writer, or is on one side alone.
+    ///
+    /// Not looked at: a table whose definition the copy changed under a lock
+    /// that admits writers of rows, a measurement or a constraint validated.
+    pub(super) fn installed_over_unseen_rows(&self, st: &TxState) -> Option<String> {
+        let unseen = |key: &&String| {
+            let (Some(mine), Some(now)) = (
+                st.catalog.get_by_key(key),
+                self.world.catalog.table_arc_by_key(key),
+            ) else {
+                return false;
+            };
+            let Some(base) = st.aligned.table_arc_by_key(key) else {
+                return true;
+            };
+            !Arc::ptr_eq(&base, &now)
+                && !st.exclusive_tables.contains(*key)
+                && core::ptr::eq(mine.schema(), base.schema())
+        };
+        st.catalog.dirty_tables().iter().find(unseen).cloned()
     }
 
     /// Before a statement, when others have committed since: every table

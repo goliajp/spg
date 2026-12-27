@@ -243,6 +243,13 @@ SPG does not use PostgreSQL's `postgresql.conf` or `pg_ident.conf`.
 `SHOW hba_file` returns the configured authentication file path when
 `SPG_HBA_FILE` is set, and an empty string otherwise.
 
+A REPEATABLE READ block that runs an `UPDATE` or `DELETE` on a row that
+another session has changed and committed since the block's snapshot gets
+SQLSTATE 40001, as in PostgreSQL, but not always from the statement. SPG may
+answer the `UPDATE` or `DELETE` with success and fail the `COMMIT` with
+40001. Nothing of the block stays then. A retry loop has to wrap the
+`COMMIT` too, and run the whole block again from `BEGIN`.
+
 A feature that is neither in the drop-in promise nor in this list is a
 gap.
 

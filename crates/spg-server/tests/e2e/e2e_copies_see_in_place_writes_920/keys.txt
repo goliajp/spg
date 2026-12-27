@@ -1,0 +1,124 @@
+# k/REPEATABLE READ, child of the parent B deleted, B after the move, the table not written
+40001 may come at COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- CREATE TABLE p (i int PRIMARY KEY)
+- INSERT INTO p VALUES (1), (2), (9)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO q VALUES (2)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM p WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO q VALUES (1) => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i FROM w => none
+? SELECT i FROM p ORDER BY 1 => (2) (9)
+? SELECT i FROM q ORDER BY 1 => (2)
+
+# k/REPEATABLE READ, child of the parent B deleted, B after the move, the table written before
+40001 may come at COMMIT
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- CREATE TABLE p (i int PRIMARY KEY)
+- INSERT INTO p VALUES (1), (2), (9)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO q VALUES (2)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO p VALUES (7) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM p WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO q VALUES (1) => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i FROM w => none
+? SELECT i FROM p ORDER BY 1 => (2) (9)
+? SELECT i FROM q ORDER BY 1 => (2)
+
+# k/REPEATABLE READ, deferred child of the parent B deleted, B after the move, the table not written
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- CREATE TABLE p (i int PRIMARY KEY)
+- INSERT INTO p VALUES (1), (2), (9)
+- CREATE TABLE q (i int REFERENCES p DEFERRABLE INITIALLY DEFERRED)
+- INSERT INTO q VALUES (2)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM p WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO q VALUES (1) => INSERT 0 1
+A COMMIT => ERROR 40001 could not serialize access due to concurrent update
+? SELECT i FROM w => none
+? SELECT i FROM p ORDER BY 1 => (2) (9)
+? SELECT i FROM q ORDER BY 1 => (2)
+! A COMMIT: ERROR 23503 insert or update on table "q" violates foreign key constraint "q_i_fkey"
+
+# k/REPEATABLE READ, deferred child of the parent B deleted, B after the move, the table written before
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- CREATE TABLE p (i int PRIMARY KEY)
+- INSERT INTO p VALUES (1), (2), (9)
+- CREATE TABLE q (i int REFERENCES p DEFERRABLE INITIALLY DEFERRED)
+- INSERT INTO q VALUES (2)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO p VALUES (7) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM p WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO q VALUES (1) => INSERT 0 1
+A COMMIT => ERROR 40001 could not serialize access due to concurrent update
+? SELECT i FROM w => none
+? SELECT i FROM p ORDER BY 1 => (2) (9)
+? SELECT i FROM q ORDER BY 1 => (2)
+! A COMMIT: ERROR 23503 insert or update on table "q" violates foreign key constraint "q_i_fkey"
+
+# k/REPEATABLE READ, parent of the row B pointed at it, B after the move, the table not written
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- CREATE TABLE p (i int PRIMARY KEY)
+- INSERT INTO p VALUES (1), (2), (9)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO q VALUES (2)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE q SET i = 1 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A DELETE FROM p WHERE i = 1 => ERROR 23503 update or delete on table "p" violates foreign key constraint "q_i_fkey" on table "q"
+A COMMIT => ROLLBACK
+? SELECT i FROM w => none
+? SELECT i FROM p ORDER BY 1 => (1) (2) (9)
+? SELECT i FROM q ORDER BY 1 => (1)
+! A DELETE FROM p WHERE i = 1: DELETE 1
+! A COMMIT: ERROR 40001 could not serialize access due to concurrent update: unsupported: insert or update on table "q" violates foreign key constraint "q_i_fkey"
+
+# k/REPEATABLE READ, parent of the row B pointed at it, B after the move, the table written before
+- CREATE TABLE w (i int PRIMARY KEY)
+- CREATE SEQUENCE s
+- CREATE TABLE p (i int PRIMARY KEY)
+- INSERT INTO p VALUES (1), (2), (9)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO q VALUES (2)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO w VALUES (4) => INSERT 0 1
+A INSERT INTO q VALUES (9) => INSERT 0 1
+A SELECT nextval('s') => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE q SET i = 1 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A DELETE FROM p WHERE i = 1 => ERROR 23503 update or delete on table "p" violates foreign key constraint "q_i_fkey" on table "q"
+A COMMIT => ROLLBACK
+? SELECT i FROM w => none
+? SELECT i FROM p ORDER BY 1 => (1) (2) (9)
+? SELECT i FROM q ORDER BY 1 => (1)
+! A DELETE FROM p WHERE i = 1: DELETE 1
+! A COMMIT: ERROR 40001 could not serialize access due to concurrent update: unsupported: insert or update on table "q" violates foreign key constraint "q_i_fkey"

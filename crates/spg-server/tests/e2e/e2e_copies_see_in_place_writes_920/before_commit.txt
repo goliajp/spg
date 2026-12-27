@@ -1,0 +1,223 @@
+# e/a copy reads after B committed, READ COMMITTED
+setup primary key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT i FROM t => (1) (2) (3) SELECT 3
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A SELECT i FROM t => (2) (3) SELECT 2
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! A SELECT i FROM t: (1) (2) (3) SELECT 3
+
+# e/a copy writes o by what t holds, READ COMMITTED
+setup primary key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO u SELECT i + 100, j FROM t => INSERT 0 2
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3) (102,2) (103,3)
+! A INSERT INTO u SELECT i + 100, j FROM t: INSERT 0 3
+! online: SELECT i, j FROM u ORDER BY i, j: (1,1) (2,2) (3,3) (101,1) (102,2) (103,3)
+
+# e/a copy updates the deleted row, READ COMMITTED
+setup primary key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => UPDATE 0
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! A UPDATE t SET j = 99 WHERE i = 1: UPDATE 1
+
+# e/a copy inserts the deleted key, READ COMMITTED
+setup primary key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO t VALUES (1, 99) => INSERT 0 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,99) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! A INSERT INTO t VALUES (1, 99): ERROR 23505 duplicate key value violates unique constraint "t_pkey"
+! A COMMIT: ROLLBACK
+! online: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! follower: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! start 1: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! start 2: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+
+# g/A RC on a copy updates the row B deleted, no key
+setup no key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => UPDATE 0
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! A UPDATE t SET j = 99 WHERE i = 1: UPDATE 1
+
+# g/A RC on a copy updates the row B updated, no key
+setup no key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,99) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! online: SELECT i, j FROM t ORDER BY i, j: (1,10) (2,2) (3,3)
+
+# g/A RC on a copy adds to the row B updated, no key
+setup no key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = j + 1 WHERE i = 1 => UPDATE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,11) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! online: SELECT i, j FROM t ORDER BY i, j: (1,10) (2,2) (3,3)
+
+# g/A RC on a copy updates the row B deleted, primary key
+setup primary key
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => UPDATE 0
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! A UPDATE t SET j = 99 WHERE i = 1: UPDATE 1
+
+# g/A RR on a copy: child of the parent B deleted
+40001 may come at COMMIT
+setup no key
+- CREATE TABLE p (i int PRIMARY KEY)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO p VALUES (1), (2)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM p WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO q VALUES (1) => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT q.i, p.i FROM q LEFT JOIN p ON p.i = q.i => none
+! A INSERT INTO q VALUES (1): INSERT 0 1
+! A COMMIT: COMMIT
+! online: SELECT q.i, p.i FROM q LEFT JOIN p ON p.i = q.i: (1,NULL)
+! the follower did not apply the log to its end
+! start 1: SELECT count(*) FROM spg_wal_quarantine: (1)
+! start 2: SELECT count(*) FROM spg_wal_quarantine: (1)
+
+# g/A RR on a copy deletes the parent, B deleted the child
+setup no key
+- CREATE TABLE p (i int PRIMARY KEY)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO p VALUES (1), (2)
+- INSERT INTO q VALUES (1)
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM q => DELETE 1
+B COMMIT => COMMIT
+A DELETE FROM p WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT count(*) FROM p => (1)
+! A DELETE FROM p WHERE i = 1: ERROR 23503 update or delete on table "p" violates foreign key constraint "q_i_fkey" on table "q"
+! A COMMIT: ROLLBACK
+! online: SELECT count(*) FROM p: (2)
+! follower: SELECT count(*) FROM p: (2)
+! start 1: SELECT count(*) FROM p: (2)
+! start 2: SELECT count(*) FROM p: (2)
+
+# g/A RC on a copy: child of the parent B deleted
+setup no key
+- CREATE TABLE p (i int PRIMARY KEY)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO p VALUES (1), (2)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM p WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A INSERT INTO q VALUES (1) => ERROR 23503 insert or update on table "q" violates foreign key constraint "q_i_fkey"
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT q.i, p.i FROM q LEFT JOIN p ON p.i = q.i => none
+! A INSERT INTO q VALUES (1): INSERT 0 1
+! A COMMIT: COMMIT
+! online: SELECT q.i, p.i FROM q LEFT JOIN p ON p.i = q.i: (1,NULL)
+! the follower did not apply the log to its end
+! start 1: SELECT count(*) FROM spg_wal_quarantine: (1)
+! start 2: SELECT count(*) FROM spg_wal_quarantine: (1)
+
+# g/A RC on a copy deletes the parent, B deleted the child
+setup no key
+- CREATE TABLE p (i int PRIMARY KEY)
+- CREATE TABLE q (i int REFERENCES p)
+- INSERT INTO p VALUES (1), (2)
+- INSERT INTO q VALUES (1)
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM q => DELETE 1
+B COMMIT => COMMIT
+A DELETE FROM p WHERE i = 1 => DELETE 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT count(*) FROM p => (1)
+! A DELETE FROM p WHERE i = 1: ERROR 23503 update or delete on table "p" violates foreign key constraint "q_i_fkey" on table "q"
+! A COMMIT: ROLLBACK
+! online: SELECT count(*) FROM p: (2)
+! follower: SELECT count(*) FROM p: (2)
+! start 1: SELECT count(*) FROM p: (2)
+! start 2: SELECT count(*) FROM p: (2)
+
+# g/MySQL RC reads only
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => SET
+M BEGIN => BEGIN
+M SELECT i FROM t => (1) (2) (3) SELECT 3
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M SELECT i FROM t => (2) (3) SELECT 2
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+! M SELECT i FROM t: (1) (2) (3)

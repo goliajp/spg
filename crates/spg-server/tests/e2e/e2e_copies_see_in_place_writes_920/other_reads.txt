@@ -1,0 +1,307 @@
+# b/control, B in a block
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# b/B in a block, then C only reads
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+C SELECT * FROM o => SELECT 0
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/a copy inserts the deleted key, REPEATABLE READ
+40001 may come at COMMIT
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO o VALUES (1) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A DELETE FROM t WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent delete
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL READ COMMITTED, writes t, B commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => SET
+M BEGIN => BEGIN
+M INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL READ COMMITTED, writes only u, B commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => SET
+M BEGIN => BEGIN
+M INSERT INTO u VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3) (4,4)
+
+# e/MySQL READ COMMITTED, writes nothing, B commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => SET
+M BEGIN => BEGIN
+M DELETE FROM u WHERE i = 77 => DELETE 0
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL READ COMMITTED, writes t, the MySQL session commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => SET
+M BEGIN => BEGIN
+M INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+M COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL READ COMMITTED, writes only u, the MySQL session commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => SET
+M BEGIN => BEGIN
+M INSERT INTO u VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+M COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3) (4,4)
+
+# e/MySQL READ COMMITTED, writes nothing, the MySQL session commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED => SET
+M BEGIN => BEGIN
+M DELETE FROM u WHERE i = 77 => DELETE 0
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+M COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL REPEATABLE READ, writes t, B commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+M BEGIN => BEGIN
+M INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL REPEATABLE READ, writes only u, B commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+M BEGIN => BEGIN
+M INSERT INTO u VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3) (4,4)
+
+# e/MySQL REPEATABLE READ, writes nothing, B commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+M BEGIN => BEGIN
+M DELETE FROM u WHERE i = 77 => DELETE 0
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL REPEATABLE READ, writes t, the MySQL session commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+M BEGIN => BEGIN
+M INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+M COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/MySQL REPEATABLE READ, writes only u, the MySQL session commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+M BEGIN => BEGIN
+M INSERT INTO u VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+M COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3) (4,4)
+
+# e/MySQL REPEATABLE READ, writes nothing, the MySQL session commits first
+setup primary key
+M SET SESSION TRANSACTION ISOLATION LEVEL REPEATABLE READ => SET
+M BEGIN => BEGIN
+M DELETE FROM u WHERE i = 77 => DELETE 0
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+M COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# e/B ROLLBACK TO beside a copy that holds its row
+setup primary key
+B BEGIN => BEGIN
+B SAVEPOINT s => SAVEPOINT
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+C SELECT i FROM t => (1) (2) (3) (4) SELECT 4
+B COMMIT => COMMIT
+C UPDATE t SET j = 77 WHERE i = 1 => UPDATE 1
+? SELECT i, j FROM t ORDER BY i, j => (1,77) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/A RR on a copy updates the row B deleted, no key
+40001 may come at COMMIT
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent delete
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/A RR on a copy updates the row B updated, no key
+40001 may come at COMMIT
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/A RR on a copy adds to the row B updated, no key
+40001 may come at COMMIT
+setup no key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = j + 1 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/A RR on a copy updates the row B deleted, primary key
+40001 may come at COMMIT
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent delete
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/A RR on a copy updates the row B updated, primary key
+40001 may come at COMMIT
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = 99 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/A RR on a copy adds to the row B updated, primary key
+40001 may come at COMMIT
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A SELECT 1 => (1) SELECT 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 10 WHERE i = 1 => UPDATE 1
+B COMMIT => COMMIT
+A UPDATE t SET j = j + 1 WHERE i = 1 => ERROR 40001 could not serialize access due to concurrent update
+A COMMIT => ROLLBACK
+? SELECT i, j FROM t ORDER BY i, j => (1,10) (2,2) (3,3)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/MySQL, the level it starts with, serial row, then t
+setup primary key
+- CREATE TABLE sr (i serial, j int)
+M BEGIN => BEGIN
+M INSERT INTO sr (j) VALUES (1) => INSERT 0 1
+M INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+
+# g/MySQL, the level it starts with, only t
+setup primary key
+- CREATE TABLE sr (i serial, j int)
+M BEGIN => BEGIN
+M INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+M COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
