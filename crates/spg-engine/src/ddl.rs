@@ -4543,8 +4543,7 @@ impl Engine {
             ));
         }
         let min_value = match s.options.min_value {
-            None => None,
-            Some(SeqBound::NoBound) => None, // NO MINVALUE → keep current
+            None | Some(SeqBound::NoBound) => None, // NO MINVALUE → keep current
             Some(SeqBound::Value(n)) => Some(n),
         };
         let max_value = match s.options.max_value {
@@ -4562,6 +4561,7 @@ impl Engine {
             let min = min_value.unwrap_or(seq.min_value);
             sequence_checks::check_bounds(min, max_value.unwrap_or(seq.max_value))?;
         }
+        let before = (s.options.restart).and_then(|_| self.sequence_position(&key));
         let cat = self.active_catalog_mut();
         let owned_by = s.options.owned_by.map(|ob| match ob {
             spg_sql::ast::SequenceOwnedBy::None => None,
@@ -4579,7 +4579,7 @@ impl Engine {
             owned_by,
         )
         .map_err(EngineError::Storage)?;
-        self.keep_restart(&s.name, s.options.restart.is_some());
+        self.keep_restart(&s.name, before);
         Ok(QueryResult::CommandOk {
             affected: 0,
             modified_catalog: self.catalog_change_is_committed(),

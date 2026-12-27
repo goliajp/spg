@@ -178,7 +178,7 @@ impl Engine {
         };
         let names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         // a statement that fails leaves nothing behind, the calls' writes too
-        let before = self.active_catalog().clone();
+        let before = self.statement_mark();
         let run = Rows {
             alias: &alias,
             names: &names,
@@ -189,7 +189,7 @@ impl Engine {
         let table = match self.call_rows(&run, &rows) {
             Ok(t) => t,
             Err(e) => {
-                self.put_catalog_back(before);
+                self.undo_statement(before);
                 return Err(e);
             }
         };

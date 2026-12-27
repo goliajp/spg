@@ -28,13 +28,17 @@ impl Engine {
                 ));
             }
         }
-        let notices = self.sess().pending_notices.len();
         // inside this statement's transaction, so a ROLLBACK brings them back
-        for sql in drops {
-            let stmt = spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?;
-            self.execute_stmt_with_cancel(stmt, crate::CancelToken::none())?;
+        let (dropped, mut raised) = self.notices_of(|e| {
+            for sql in drops {
+                let stmt = spg_sql::parser::parse_statement(&sql).map_err(EngineError::Parse)?;
+                e.execute_stmt_with_cancel(stmt, crate::CancelToken::none())?;
+            }
+            Ok(())
+        });
+        if dropped.is_err() {
+            self.sess_mut().pending_notices.append(&mut raised);
         }
-        self.sess_mut().pending_notices.truncate(notices);
-        Ok(())
+        dropped
     }
 }

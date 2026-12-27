@@ -56,7 +56,7 @@ pub(super) fn push(c: Change) {
 /// Where the changes outside a transaction block stood at some point: the
 /// frames running, how many the innermost had made, and how many the
 /// statement had.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct LocalsMark(usize, usize, usize);
 
 pub(crate) fn locals_mark() -> LocalsMark {

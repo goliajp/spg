@@ -62,6 +62,11 @@ impl Engine {
         (self.sess().routine_tx.kept.as_ref()).map(|(k, c)| (*k, c.as_slice()))
     }
 
+    /// How many COMMITs the top-level statement running has run.
+    pub(crate) fn routine_commits(&self) -> u32 {
+        self.sess().routine_tx.commits
+    }
+
     /// Run the next top-level statement only up to its `k`th COMMIT, and
     /// raise its counters as far, as [`Engine::routine_commits_kept`] said.
     pub fn set_replay_commit_limit(&mut self, limit: Option<(u32, Vec<u8>)>) {

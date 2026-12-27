@@ -9331,7 +9331,7 @@ pub(crate) fn synth_pg_settings(engine: &Engine) -> (Vec<ColumnSchema>, Vec<Row<
     }
     // Session-set params not in the canonical list get their own rows;
     // vartype is inferred from the value and source is always "session".
-    for (k, v) in &engine.sess().session_params {
+    for (k, v) in engine.sess().session_params.iter() {
         if defaults.iter().any(|(n, ..)| (*n).eq_ignore_ascii_case(k)) {
             continue;
         }

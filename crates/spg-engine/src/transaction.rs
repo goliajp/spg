@@ -2,23 +2,24 @@
 //! Lifted out of `lib.rs` (v7.32 engine modularisation). These `impl Engine` methods are dispatched
 //! from `Engine::execute` (hence pub(crate)) and drive the engine's transaction + savepoint stack.
 
-use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::{Engine, EngineError, QueryResult, TxId, TxState};
+use crate::{Engine, EngineError, QueryResult, TxId, TxState, shared_value::Settings};
 
 pub(crate) mod class_910;
 mod control;
 mod copy_refresh;
+mod ddl_waits;
+mod level_in_tx;
 mod orphans;
 mod place_savepoints;
 mod replay;
 mod rollback_section;
-mod statement_image;
+mod statement_undo;
 pub(crate) mod tx_reads;
 
-pub(crate) use statement_image::StatementImage;
+pub(crate) use statement_undo::{CopyImage, TxCopy};
 
 /// v7.37.17 (Phase E2 — RC rebase) — how a statement interacts with an open transaction's shadow
 /// catalog, decided BEFORE dispatch (the statement is moved into the executor). Conservative by
@@ -188,16 +189,16 @@ pub(crate) fn classify_stmt_for_tx(stmt: &spg_sql::ast::Statement) -> TxStmtClas
 #[derive(Debug, Clone)]
 pub(crate) struct TxGucs {
     /// The settings before the transaction changed any: what ROLLBACK restores.
-    before: BTreeMap<String, String>,
+    before: Settings,
     /// The settings its plain `SET`s leave, without its `SET LOCAL`s: what COMMIT keeps.
-    kept: BTreeMap<String, String>,
+    kept: Settings,
     /// Per savepoint: its name, the settings and `kept` when it was made.
-    savepoints: Vec<(String, BTreeMap<String, String>, BTreeMap<String, String>)>,
+    savepoints: Vec<(String, Settings, Settings)>,
 }
 
 impl TxGucs {
     /// The settings before the transaction changed any.
-    pub(crate) fn before(&self) -> &BTreeMap<String, String> {
+    pub(crate) fn before(&self) -> &Settings {
         &self.before
     }
 }
@@ -290,9 +291,9 @@ impl Engine {
     /// The settings `target` holds, through `set_session_param` / `clear_session_param` so their
     /// side effects (foreign_key_checks, the escape-mode plan-cache flush, the search path) happen
     /// as for the statement that set them.
-    fn install_settings(&mut self, target: &BTreeMap<String, String>) {
+    fn install_settings(&mut self, target: &Settings) {
         let now = self.sess().session_params.clone();
-        for (k, v) in target {
+        for (k, v) in target.iter() {
             if now.get(k) != Some(v) {
                 self.set_session_param(k.clone(), spg_sql::ast::SetValue::String(v.clone()));
             }
@@ -341,8 +342,8 @@ impl Engine {
             return self.refresh_copy();
         }
         // the rebase scans every touched table: only when something was committed since the last
-        if state.rebased_at_epoch == self.world.commit_epoch
-            && (!at_commit || state.aligned.same_tables(&self.world.catalog))
+        if state.copy.rebased_at_epoch == self.world.commit_epoch
+            && (!at_commit || state.copy.aligned.same_tables(&self.world.catalog))
         {
             return Ok(());
         }
@@ -360,7 +361,7 @@ impl Engine {
             )>,
         > = alloc::collections::BTreeMap::new();
         for tname in &state.written_tables() {
-            if let Some(old_t) = state.catalog.get_by_key(tname) {
+            if let Some(old_t) = state.copy.catalog.get_by_key(tname) {
                 let ws = old_t.extract_tx_writeset(v);
                 if !ws.is_empty() {
                     wsets.push((tname.clone(), ws));
@@ -384,16 +385,16 @@ impl Engine {
             // a base clone carrying the base's whole never-cleared history (observed live: every
             // table in the database), which turns the poisoned- commit dirty-table merge into a
             // wholesale install.
-            let own_dirty = st.catalog.dirty_tables().clone();
+            let own_dirty = st.copy.catalog.dirty_tables().clone();
             fresh.clear_dirty_tables();
             for n in &own_dirty {
                 fresh.mark_table_dirty(n);
             }
-            replaced = Some(core::mem::replace(&mut st.catalog, fresh));
-            st.aligned = self.world.catalog.clone();
+            replaced = Some(core::mem::replace(&mut st.copy.catalog, fresh));
+            st.copy.aligned = alloc::sync::Arc::new(self.world.catalog.clone());
             // r196 — this rebase folded everything up to the current
             // epoch; the next statement skips unless it moves again.
-            st.rebased_at_epoch = self.world.commit_epoch;
+            st.copy.rebased_at_epoch = self.world.commit_epoch;
         }
         if let Some(old) = replaced {
             self.discard_catalog(old);
@@ -506,16 +507,7 @@ impl Engine {
             tx_id,
             TxState {
                 deferred_fk_keys: alloc::collections::BTreeMap::new(),
-                // v7.39 (round 496) — the clone inherits the base's dirty
-                // record; clear it so the set means "changed by THIS tx".
-                aligned: self.world.catalog.clone(),
-                users_start: None,
-                catalog: {
-                    let mut c = self.world.catalog.clone();
-                    c.clear_dirty_tables();
-                    c
-                },
-                users: None,
+                copy: TxCopy::of(&self.world.catalog, self.world.commit_epoch),
                 savepoints: Vec::new(),
                 opened_implicitly: false,
                 row_redo_settled: false,
@@ -551,11 +543,7 @@ impl Engine {
                 in_place: false,
                 place_savepoints: Vec::new(),
                 sequence_undo: Vec::new(),
-                exclusive_tables: alloc::collections::BTreeSet::new(),
-                table_metadata: Default::default(),
                 stamped_world: false,
-                // r196 — the BEGIN-time clone IS the current base.
-                rebased_at_epoch: self.world.commit_epoch,
                 fresh_tables: crate::copy_freeze::FreshTables::default(),
                 statistics: Default::default(),
             },
@@ -632,7 +620,7 @@ impl Engine {
         {
             let mut wsets: Vec<(String, spg_storage::TxWriteSet)> = Vec::new();
             for tname in &st.written_tables() {
-                if let Some(old_t) = st.catalog.get_by_key(tname) {
+                if let Some(old_t) = st.copy.catalog.get_by_key(tname) {
                     let ws = old_t.extract_tx_writeset(v);
                     if !ws.is_empty() {
                         wsets.push((tname.clone(), ws));
@@ -780,12 +768,12 @@ impl Engine {
                     if let Some(st) = self.tx_catalogs.get_mut(&tx_id) {
                         // r1059 — same dirty-window transfer as the RC
                         // rebase above; see that comment.
-                        let own_dirty = st.catalog.dirty_tables().clone();
+                        let own_dirty = st.copy.catalog.dirty_tables().clone();
                         fresh.clear_dirty_tables();
                         for n in &own_dirty {
                             fresh.mark_table_dirty(n);
                         }
-                        replaced = Some(core::mem::replace(&mut st.catalog, fresh));
+                        replaced = Some(core::mem::replace(&mut st.copy.catalog, fresh));
                     }
                     if let Some(old) = replaced {
                         self.discard_catalog(old);
@@ -848,7 +836,7 @@ impl Engine {
             && let Some(&v) = self.tx_writer_versions.get(&tx_id)
         {
             let mut fk_conflict: Option<String> = None;
-            let cat = &st.catalog;
+            let cat = &st.copy.catalog;
             let versions: Vec<u64> = core::iter::once(v)
                 .chain(st.place_savepoints.iter().map(|(_, s)| *s))
                 .collect();
@@ -1000,19 +988,19 @@ impl Engine {
         // The shadow exists only if role DDL ran, so this is precise.
         // 9.2.0 — merged three ways, as the catalog's registries are: a
         // role another connection made or granted meanwhile survives.
-        if let Some(shadow) = state.users.take() {
-            let merged = match state.users_start.take() {
-                Some(start) => shadow.merged_with(&start, &self.world.users),
-                None => shadow,
-            };
-            self.world.users = alloc::sync::Arc::new(merged);
+        if let Some(shadow) = state.copy.users.take() {
+            let mine = alloc::sync::Arc::unwrap_or_clone(shadow);
+            self.world.users = alloc::sync::Arc::new(match state.copy.users_start.take() {
+                Some(start) => mine.merged_with(&start, &self.world.users),
+                None => mine,
+            });
         }
         if !state.statistics.is_empty() {
             state.statistics.apply_to(&mut self.world.statistics);
         }
         let written = self.serialization_writes(tx_id, &state);
         if state.shadow_dirty {
-            let (start, mine) = (&state.aligned, &state.catalog);
+            let (start, mine) = (&state.copy.aligned, &state.copy.catalog);
             let counters =
                 crate::sequence::identity::counters_kept(&self.world.catalog, start, mine);
             // v7.39 (round 496) — a frozen-view tx that could NOT use the
@@ -1047,8 +1035,8 @@ impl Engine {
                 // own DDL of every kind; relations it did NOT touch come
                 // from the latest base (or go, if a neighbour dropped them).
                 debug_assert_eq!(self.installed_over_unseen_rows(&state), None);
-                let dirty = state.catalog.dirty_tables().clone();
-                let mut merged = state.catalog;
+                let dirty = state.copy.catalog.dirty_tables().clone();
+                let mut merged = state.copy.catalog;
                 for name in self.world.catalog.table_names() {
                     if !dirty.contains(&name)
                         && let Some(t) = self.world.catalog.get_by_key(&name)
@@ -1066,11 +1054,11 @@ impl Engine {
                 // objects by the shadow's dirty record, the registries
                 // (functions, schemas, comments, ACLs, …) three ways.
                 merged.merge_nontable_objects_from(&self.world.catalog);
-                merged.merge_registries_from(&self.world.catalog, &state.aligned);
+                merged.merge_registries_from(&self.world.catalog, &state.copy.aligned);
                 let old = core::mem::replace(&mut self.world.catalog, merged);
                 self.discard_catalog(old);
             } else {
-                let old = core::mem::replace(&mut self.world.catalog, state.catalog);
+                let old = core::mem::replace(&mut self.world.catalog, state.copy.catalog);
                 self.discard_catalog(old);
             }
             self.world.catalog.restore_sequence_counters(&counters);
@@ -1134,7 +1122,7 @@ impl Engine {
         // transaction moved the committed counters themselves; next to
         // readers, `rollback_fits_here` saw there are none to carry.)
         if !st.in_place && self.world.can_write_committed() {
-            let (mine, start) = (st.catalog.clone(), st.aligned.clone());
+            let (mine, start) = (st.copy.catalog.clone(), st.copy.aligned.clone());
             self.carry_counters(&mine, Some(&start));
         }
         self.undo_sequence_restarts(tx_id, true);
@@ -1219,7 +1207,7 @@ impl Engine {
         if mysql {
             state.savepoints.retain(|(n, ..)| n != &name);
         }
-        let image = state.image(cursors);
+        let image = state.copy.image(cursors);
         state.savepoints.push((name.clone(), image));
         // v7.38 (read01 P3.19) / 9.2.0 — the settings as they stand here,
         // for `ROLLBACK TO` (see `TxGucs`).
@@ -1274,7 +1262,7 @@ impl Engine {
         // after it is discarded.
         let image = state.savepoints[pos].1.clone();
         state.savepoints.truncate(pos + 1);
-        self.roll_back_to_image(tx_id, image);
+        self.roll_back_to_copy(tx_id, image.copy, &image.cursors);
         self.undo_sequence_restarts(tx_id, false);
         // 9.2.0 — the settings go back to where they stood at the savepoint, `SET` and `SET LOCAL`
         // alike (they roll back with the subtransaction), and the marks nested under it go.
@@ -1371,6 +1359,8 @@ impl crate::Engine {
     pub fn abort_after_failed_wait(&mut self, tx: TxId) {
         // seen from `tx`, which the statement has left: a block keeps its locks
         let in_tx = self.is_tx_open(tx);
+        let sess = self.sess_mut();
+        sess.pending_notices.append(&mut sess.waited_notices);
         self.withdraw_session_table_locks(in_tx);
         self.clear_epq_after_failed_wait(in_tx.then_some(tx));
         self.seeing_tx(tx, Self::end_waiting_statement);

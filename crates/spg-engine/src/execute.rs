@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod maintenance_stats;
+pub(crate) mod notice_pass;
 mod panic_payload;
 mod plan_cached;
 mod prepared_parse;
@@ -127,10 +128,9 @@ impl Engine {
         let _deadline = crate::stmt_deadline::enter(cancel);
         self.sess_mut().mysql_statement_warning_count = 0;
         self.sess_mut().mysql_command_info = None;
-        // notices are per statement
-        self.sess_mut().pending_notices.clear();
         let saved = self.current_tx;
         if saved.is_none() {
+            self.drop_notices();
             self.sess_mut().rule_rows.clear();
         }
         self.current_tx = Some(tx_id);
@@ -1452,7 +1452,7 @@ impl Engine {
             // in-statement 23505 after the lock wait).
             self.maybe_rc_rebase(false)?;
         }
-        let statement_image = self.statement_image(&stmt, facts.as_ref());
+        let mark = self.mark_if_undone_alone(&stmt, facts.as_ref());
         let reads = self.statement_reads(&stmt);
         // v7.40.12 — taken before the statement is consumed; see
         // `takes_a_snapshot` for the measured list and why the counter needs it.
@@ -1574,8 +1574,8 @@ impl Engine {
             // aborted would make the retry hit the abort firewall, and the waiter lose a deadlock
             // it should win. What it wrote before it found whom to wait for (a parent's delete,
             // then a child another transaction holds) goes: it runs again whole
-            if let Some(image) = statement_image {
-                self.restore_statement_image(image);
+            if let Some(mark) = mark {
+                self.undo_statement(mark);
             }
         } else if matches!(
             result,
@@ -1585,12 +1585,12 @@ impl Engine {
             // that must be made in a row section after all wrote nothing,
             // and runs again there; (N4c) nor a COMMIT that must fail alone.
         } else if result.is_err() {
-            match statement_image.filter(|_| self.sess().speaks_mysql) {
+            match mark.filter(|_| self.sess().speaks_mysql) {
                 // MySQL rolls the whole transaction back on a deadlock;
                 // the host does that in a write section (a ROLLBACK writes
                 // the committed catalog), so the block stays aborted here.
-                Some(image) if !matches!(result, Err(EngineError::LockDeadlock)) => {
-                    self.restore_statement_image(image);
+                Some(mark) if !matches!(result, Err(EngineError::LockDeadlock)) => {
+                    self.undo_statement(mark);
                 }
                 // a savepoint command that fails changed nothing
                 _ if savepoint_command && self.sess().speaks_mysql => {}

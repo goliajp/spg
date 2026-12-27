@@ -11,7 +11,12 @@ fn an_installed_snapshot_gives_no_number_a_block_has() {
     run_in(&mut a, tx, "CREATE TABLE a1 (i int)");
     c.enter_write().install_snapshot(&image).unwrap();
     run(&mut c, "CREATE TABLE c1 (i int)");
-    let of_block = a.tx_catalogs[&tx].catalog.get("a1").expect("a1").rel_id();
+    let of_block = a.tx_catalogs[&tx]
+        .copy
+        .catalog
+        .get("a1")
+        .expect("a1")
+        .rel_id();
     let committed = c.enter_read().catalog().get("c1").expect("c1").rel_id();
     assert_ne!(of_block, committed);
 }

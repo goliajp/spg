@@ -245,16 +245,16 @@ impl Engine {
             .chain([v])
             .collect();
         let mut work = Vec::new();
-        for key in st.catalog.dirty_tables() {
+        for key in st.copy.catalog.dirty_tables() {
             // at COMMIT, a table it locked exclusively is as its copy has
             // it (metadata written in place, a measurement, moves the
             // committed table's pointer without anyone writing a row)
-            if only.map_or(st.exclusive_tables.contains(key), |o| !o.contains(key)) {
+            if only.map_or(st.copy.exclusive_tables.contains(key), |o| !o.contains(key)) {
                 continue;
             }
             let (Some(mine), Some(base), Some(now)) = (
-                st.catalog.table_arc_by_key(key),
-                st.aligned.table_arc_by_key(key),
+                st.copy.catalog.table_arc_by_key(key),
+                st.copy.aligned.table_arc_by_key(key),
                 self.world.catalog.table_arc_by_key(key),
             ) else {
                 continue;
@@ -262,7 +262,7 @@ impl Engine {
             if Arc::ptr_eq(&base, &now) {
                 continue;
             }
-            let table_metadata = st.table_metadata.get(key);
+            let table_metadata = st.copy.table_metadata.get(key);
             if let Some(edits) = table_metadata {
                 if !edits.matches_schema(&mine) {
                     return Err(EngineError::SerializationFailure(alloc::format!(
@@ -295,21 +295,22 @@ impl Engine {
             return Ok(());
         }
         let pairs = st.update_pairs.clone();
-        let mut fresh = st.catalog.clone();
+        let mut fresh = st.copy.catalog.clone();
         let mut edited_tables = Vec::new();
         let mut taken_in = Vec::new();
         for (key, now, mut ws, cluster_index_oid) in work {
             let mut table = (*now).clone();
-            if let (Some(base), Some(mine)) =
-                (st.aligned.get_by_key(&key), st.catalog.get_by_key(&key))
-            {
+            if let (Some(base), Some(mine)) = (
+                st.copy.aligned.get_by_key(&key),
+                st.copy.catalog.get_by_key(&key),
+            ) {
                 (table.repeat_promotions(base, mine)).map_err(EngineError::Storage)?;
             }
             fresh.install_table(&key, table);
             if !self.replay_tx_writes(&mut fresh, &key, &mut ws, pairs.get(&key), v)? {
                 return Ok(());
             }
-            if let Some(edits) = st.table_metadata.get(&key)
+            if let Some(edits) = st.copy.table_metadata.get(&key)
                 && let Some(table) = fresh.get_by_key_mut(&key)
             {
                 edits.apply(table, cluster_index_oid);
@@ -320,14 +321,17 @@ impl Engine {
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             for key in edited_tables {
                 if let Some(table) = fresh.table_arc_by_key(&key)
-                    && let Some(edits) = st.table_metadata.get_mut(&key)
+                    && let Some(edits) = st.copy.table_metadata.get_mut(&key)
                 {
                     edits.set_table_at_edit(table);
                 }
             }
-            st.catalog = fresh;
-            for (key, now) in taken_in {
-                st.aligned.set_table_arc_by_key(&key, now);
+            st.copy.catalog = fresh;
+            if !taken_in.is_empty() {
+                let aligned = Arc::make_mut(&mut st.copy.aligned);
+                for (key, now) in taken_in {
+                    aligned.set_table_arc_by_key(&key, now);
+                }
             }
         }
         Ok(())
@@ -358,7 +362,10 @@ impl Engine {
         }
         let refresh: Vec<_> = keys
             .iter()
-            .filter(|key| st.exclusive_tables.insert((*key).clone()))
+            .filter(|key| {
+                let locked = &mut st.copy.exclusive_tables;
+                !locked.contains(*key) && locked.insert((*key).clone())
+            })
             .cloned()
             .collect();
         self.refresh_locked_tables(&refresh)
@@ -374,7 +381,7 @@ impl Engine {
         };
         let refresh: Vec<_> = keys
             .iter()
-            .filter(|key| !st.exclusive_tables.contains(*key))
+            .filter(|key| !st.copy.exclusive_tables.contains(*key))
             .cloned()
             .collect();
         self.refresh_locked_tables(&refresh)
@@ -395,12 +402,12 @@ impl Engine {
         }
         let mut written = Vec::new();
         for key in keys {
-            if st.catalog.dirty_tables().contains(key) {
+            if st.copy.catalog.dirty_tables().contains(key) {
                 written.push(key.clone());
                 continue;
             }
-            st.catalog.adopt_table_from(&self.world.catalog, key);
-            st.aligned.adopt_table_from(&self.world.catalog, key);
+            st.copy.catalog.adopt_table_from(&self.world.catalog, key);
+            Arc::make_mut(&mut st.copy.aligned).adopt_table_from(&self.world.catalog, key);
         }
         self.fold_committed_rows_into_copy(Some(&written))
     }

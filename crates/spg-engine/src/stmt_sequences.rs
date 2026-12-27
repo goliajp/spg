@@ -108,6 +108,24 @@ pub(crate) fn refresh(key: &str, def: &SequenceDef) {
     });
 }
 
+/// [`refresh`] for the sequence of this OID, whatever name it is held under.
+pub(crate) fn refresh_oid(oid: u32, def: &SequenceDef) {
+    with(|d| {
+        for slot in d.slots.values_mut().filter(|s| s.oid == Some(oid)) {
+            slot.def = def.clone();
+        }
+    });
+}
+
+/// Where the copy held under `key` stands, and whether it gave that number
+/// out; none when the name is another sequence's now, not that of `oid`.
+pub(crate) fn position(key: &str, oid: Option<u32>) -> Option<(i64, bool)> {
+    with(|d| {
+        let slot = (d.slots.get(key)).filter(|s| !s.gone && s.oid == oid)?;
+        Some((slot.def.last_value, slot.def.is_called))
+    })
+}
+
 /// `nextval(key)`.
 pub(crate) fn draw(key: &str) -> Result<i64, StorageError> {
     with(|d| {

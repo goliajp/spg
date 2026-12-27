@@ -100,6 +100,7 @@ impl Engine {
     fn unwind_statement(&mut self, outer: u32) {
         self.stmt.depth = outer;
         if outer == 0 {
+            self.end_notice_pass(true, false);
             self.stmt.due.clear();
             *self.stmt.floor.get_mut() = u64::MAX;
             self.stmt_read_view = None;

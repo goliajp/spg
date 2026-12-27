@@ -5,7 +5,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 
-use crate::OidClass;
+use crate::{CowMeta, OidClass};
 
 type Key = (OidClass, String);
 
@@ -65,6 +65,14 @@ impl OidMap {
         let old = self.by_key.remove(key)?;
         self.unlink(key.0, old, &key.1);
         Some(old)
+    }
+
+    /// [`Self::remove`] for an object that is gone: its number is never
+    /// given again.
+    pub(crate) fn forget(&mut self, key: &Key) {
+        if let Some(oid) = self.remove(key) {
+            self.made_at.remove(&oid);
+        }
     }
 
     pub(crate) fn note_made_at(&mut self, oid: u32, at: u32) {
@@ -138,6 +146,16 @@ impl OidMap {
     }
 }
 
+impl CowMeta<OidMap> {
+    /// Drop the entries `stays` refuses. The registry is made writable, a
+    /// copy while another catalog shares it, only when there is one.
+    pub(crate) fn keep_only(&mut self, stays: impl Fn(&Key) -> bool) {
+        if !self.keys().all(&stays) {
+            self.make_mut().retain(|k, _| stays(k));
+        }
+    }
+}
+
 impl From<BTreeMap<Key, u32>> for OidMap {
     fn from(by_key: BTreeMap<Key, u32>) -> Self {
         let mut m = Self {
@@ -155,9 +173,10 @@ mod tests {
     use alloc::collections::BTreeMap;
     use alloc::format;
     use alloc::string::String;
+    use alloc::vec::Vec;
 
     use super::OidMap;
-    use crate::OidClass;
+    use crate::{Catalog, OidClass};
 
     /// What the registry answered before it kept the numbers: the first
     /// key, in key order, with that number.
@@ -165,6 +184,34 @@ mod tests {
         m.iter()
             .find(|((c, _), o)| *c == class && **o == oid)
             .map(|((_, k), _)| k.as_str())
+    }
+
+    #[test]
+    fn a_registry_that_holds_what_is_wanted_stays_shared() {
+        let mut c = Catalog::new();
+        let wanted = |names: &[&str]| -> Vec<(OidClass, String, bool)> {
+            let triggers = names
+                .iter()
+                .map(|n| (OidClass::Trigger, (*n).into(), false));
+            triggers.collect()
+        };
+        c.sync_oids(&[OidClass::Trigger], &wanted(&["1/a", "1/b"]));
+        let mark = c.clone();
+        c.sync_oids(&[OidClass::Trigger], &wanted(&["1/a", "1/b"]));
+        assert!(c.same_oids(&mark));
+        c.sync_oids(&[OidClass::Trigger], &wanted(&["1/b"]));
+        assert_eq!(c.oid_of(OidClass::Trigger, "1/a"), None);
+        assert!(mark.oid_of(OidClass::Trigger, "1/a").is_some());
+    }
+
+    #[test]
+    fn a_forgotten_number_has_no_place() {
+        let mut m = OidMap::default();
+        let key = (OidClass::View, String::from("v"));
+        m.insert(key.clone(), 7);
+        m.note_made_at(7, 3);
+        m.forget(&key);
+        assert_eq!(m, OidMap::default());
     }
 
     #[test]

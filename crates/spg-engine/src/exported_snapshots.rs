@@ -5,6 +5,7 @@
 
 use alloc::borrow::Cow;
 use alloc::string::String;
+use alloc::sync::Arc;
 
 use crate::{Engine, EngineError, QueryResult, TxId};
 
@@ -136,9 +137,9 @@ impl Engine {
             snapshot.tx_id = own.tx_id;
             snapshot.own_also = own.own_also.clone();
         }
-        st.aligned = catalog.clone();
-        st.catalog = catalog;
-        st.catalog.clear_dirty_tables();
+        st.copy.aligned = Arc::new(catalog.clone());
+        st.copy.catalog = catalog;
+        st.copy.catalog.clear_dirty_tables();
         st.cached_snapshot = Some(snapshot);
         Ok(QueryResult::CommandOk {
             affected: 0,

@@ -564,6 +564,31 @@ the current build; this file is a release-organized view.
 - A value stored by `ALTER ROLE ... SET` or `ALTER DATABASE ... SET` that
   cannot be applied when a PostgreSQL client connects gives it a warning, as
   in PostgreSQL 18.6; it was left out in silence.
+- In a transaction block, a PL/pgSQL `EXCEPTION` that undid `ALTER TABLE ...
+  SET STATISTICS` or another change of a table no longer loses rows that
+  other sessions committed to the table before. This happened when the block
+  had run DDL before and wrote to the table afterwards.
+- The same rows are no longer lost when a `DO` in a transaction block changes
+  a table and then has to wait for a lock on another one. It runs again from
+  its start after the wait, and what the first run did to tables, roles and
+  settings is now taken back before that: a setting made with `set_config` is
+  made once and a notice is sent once, as in PostgreSQL 18.6.
+- A `REPEATABLE READ` or `SERIALIZABLE` block that ran DDL and wrote to a
+  table no longer brings back rows that another transaction, still open when
+  the block committed, had deleted from the table or changed.
+- `CREATE ROLE`, `GRANT` of a role and other role commands that a PL/pgSQL
+  `EXCEPTION` undoes are undone, as in PostgreSQL 18.6; the role stayed. So
+  are those a `ROLLBACK TO` undoes when its savepoint was made before the
+  transaction's first DDL.
+- In a transaction block, a PL/pgSQL `EXCEPTION` also takes back `ALTER
+  SEQUENCE ... RESTART` and `TRUNCATE ... RESTART IDENTITY`, which the sequence
+  kept: it goes on after the last number it gave out before, as in PostgreSQL
+  18.6, also when the block had renamed it, moved it to another schema or made
+  it. `ROLLBACK TO` does the same for a sequence the block made.
+- In a transaction block, a `TRUNCATE` that a PL/pgSQL `EXCEPTION` undid no
+  longer makes a table new for `COPY ... FREEZE`.
+- `UPDATE pg_settings` sends every notice raised before it ran, such as that of
+  a name that is too long; it dropped them.
 - A table made in a transaction block and a table another session made
   meanwhile no longer share their locks. After both sessions had committed,
   `LOCK TABLE` on one of them held up every statement on the other until the

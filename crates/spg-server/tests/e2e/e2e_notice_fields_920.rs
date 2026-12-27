@@ -49,7 +49,7 @@ fn answered(msgs: &[PgMessage]) -> Vec<String> {
 }
 
 /// `sql` parsed, bound, described and executed under one Sync.
-fn extended(s: &mut TcpStream, sql: &str) -> Vec<PgMessage> {
+pub(crate) fn extended(s: &mut TcpStream, sql: &str) -> Vec<PgMessage> {
     send_msg(s, b'P', format!("\0{sql}\0\0\0").as_bytes());
     send_msg(s, b'B', b"\0\0\0\0\0\0\0\0");
     send_msg(s, b'D', b"P\0");

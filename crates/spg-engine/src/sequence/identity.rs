@@ -5,20 +5,23 @@
 //! look-up goes from the name to the OID and back.
 
 use alloc::borrow::Cow;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use spg_storage::{Catalog, ColumnSchema, OidClass};
 
-use crate::transaction::StatementImage;
+use crate::cursor::CursorNumbers;
+use crate::sequence::position::Restart;
+use crate::transaction::TxCopy;
 use crate::{Engine, TxId};
 
-fn oid_of(cat: &Catalog, key: &str) -> Option<u32> {
+pub(crate) fn oid_of(cat: &Catalog, key: &str) -> Option<u32> {
     cat.oid_of(OidClass::Sequence, key)
         .or_else(|| cat.oid_of(OidClass::Sequence, &cat.sequence_key(key)))
 }
 
-fn key_of(cat: &Catalog, oid: u32) -> Option<&str> {
+pub(super) fn key_of(cat: &Catalog, oid: u32) -> Option<&str> {
     cat.object_for_oid(OidClass::Sequence, oid)
 }
 
@@ -82,18 +85,19 @@ impl Engine {
             .and_then(|t| self.tx_catalogs.get(&t))
             .filter(|st| !st.in_place)
             .filter(|st| {
-                !st.catalog.same_oids(&st.aligned) || !self.world.catalog.same_oids(&st.aligned)
+                !st.copy.catalog.same_oids(&st.copy.aligned)
+                    || !self.world.catalog.same_oids(&st.copy.aligned)
             });
         let Some(st) = copy else {
             return Some(Cow::Borrowed(key));
         };
-        let here = st.catalog.sequence_key(key);
-        let Some(oid) = st.catalog.oid_of(OidClass::Sequence, &here) else {
+        let here = st.copy.catalog.sequence_key(key);
+        let Some(oid) = st.copy.catalog.oid_of(OidClass::Sequence, &here) else {
             return Some(Cow::Borrowed(key));
         };
-        if key_of(&st.aligned, oid).is_none() {
+        if key_of(&st.copy.aligned, oid).is_none() {
             // made by the transaction
-            return match st.aligned.oid_of(OidClass::Sequence, &here) {
+            return match st.copy.aligned.oid_of(OidClass::Sequence, &here) {
                 Some(_) => None,
                 None => Some(Cow::Borrowed(key)),
             };
@@ -151,17 +155,19 @@ impl Engine {
         self.sess().seq_currvals.get(&last).copied()
     }
 
-    /// The sequences this session holds a value for that the running
-    /// transaction made, with their keys. Their numbers are not settled
+    /// The sequences this session holds a value for, or the running
+    /// transaction restarted, that the transaction made, with their keys. Their numbers are not settled
     /// until it commits: another connection's commit can take one, and this
     /// transaction's sequence is numbered again.
     pub(crate) fn sequences_made_in(&self, tx: TxId) -> Vec<(u32, String)> {
         let Some(st) = self.tx_catalogs.get(&tx) else {
             return Vec::new();
         };
-        (self.sess().seq_currvals.keys())
-            .filter(|oid| key_of(&st.aligned, **oid).is_none())
-            .filter_map(|oid| Some((*oid, String::from(key_of(&st.catalog, *oid)?))))
+        let held = self.sess().seq_currvals.keys().copied();
+        let restarted = st.sequence_undo.iter().filter_map(Restart::made);
+        (held.chain(restarted).collect::<BTreeSet<_>>().into_iter())
+            .filter(|oid| key_of(&st.copy.aligned, *oid).is_none())
+            .filter_map(|oid| Some((oid, String::from(key_of(&st.copy.catalog, oid)?))))
             .collect()
     }
 
@@ -169,13 +175,22 @@ impl Engine {
     pub(crate) fn renumber_made_in(&mut self, tx: TxId, made: Vec<(u32, String)>) {
         if let Some(st) = self.tx_catalogs.get(&tx) {
             let moved = (made.into_iter())
-                .map(|(old, key)| (old, st.catalog.oid_of(OidClass::Sequence, &key)))
+                .map(|(old, key)| (old, st.copy.catalog.oid_of(OidClass::Sequence, &key)))
                 .collect();
-            self.renumber_currvals(moved);
+            self.renumber_sequences(tx, moved);
         }
     }
 
-    fn renumber_currvals(&mut self, moved: Vec<(u32, Option<u32>)>) {
+    /// Each sequence that was `moved.0` is `moved.1` now, or gone.
+    fn renumber_sequences(&mut self, tx: TxId, moved: Vec<(u32, Option<u32>)>) {
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            for r in &mut st.sequence_undo {
+                let was = r.made();
+                if let Some((_, now)) = moved.iter().find(|(old, _)| Some(*old) == was) {
+                    r.renumber(*now);
+                }
+            }
+        }
         let sess = self.sess_mut();
         let last = sess.last_sequence_used;
         let values: Vec<Option<i64>> = (moved.iter())
@@ -191,35 +206,37 @@ impl Engine {
         }
     }
 
-    /// Put the copy of `tx` back to a savepoint's `image`. A sequence the
+    /// Put the copy of `tx` back to `copy`, with what the `cursors` open then
+    /// held; the catalog given up for it. A sequence the
     /// transaction made is on the copy alone: where it stands does not go
     /// back, and its number does when the copy took in others' commits since.
-    pub(crate) fn roll_back_to_image(&mut self, tx: TxId, image: StatementImage) {
-        let Some(st) = self.tx_catalogs.get(&tx) else {
-            return;
-        };
-        let left = st.catalog.clone();
-        let numbered_alike = st.aligned.same_oids(&image.aligned);
+    pub(crate) fn roll_back_to_copy(
+        &mut self,
+        tx: TxId,
+        copy: TxCopy,
+        cursors: &CursorNumbers,
+    ) -> Option<Catalog> {
         let made = self.sequences_made_in(tx);
-        self.restore_statement_image(image);
-        let Some(st) = self.tx_catalogs.get_mut(&tx) else {
-            return;
-        };
+        let left = self.put_image_back(tx, copy, cursors)?;
+        let st = self.tx_catalogs.get_mut(&tx)?;
+        let numbered_alike = left.aligned.same_oids(&st.copy.aligned);
+        let left = left.catalog;
         let mut drawn = Vec::new();
         let mut moved = Vec::new();
         for (old, key) in made {
             let now = if numbered_alike {
-                key_of(&st.catalog, old).map(|k| (old, String::from(k)))
+                key_of(&st.copy.catalog, old).map(|k| (old, String::from(k)))
             } else {
-                oid_of(&st.catalog, &key).map(|oid| (oid, key.clone()))
+                oid_of(&st.copy.catalog, &key).map(|oid| (oid, key.clone()))
             };
             moved.push((old, now.as_ref().map(|(oid, _)| *oid)));
             let last = left.sequences_all().get(&key).filter(|d| d.is_called);
             drawn.extend(now.zip(last).map(|((_, k), d)| (k, d.last_value)));
         }
-        st.catalog.raise_sequences(&drawn);
-        self.renumber_currvals(moved);
+        st.copy.catalog.raise_sequences(&drawn);
+        self.renumber_sequences(tx, moved);
         self.forget_vanished_sequences();
+        Some(left)
     }
 
     /// After a rollback: a value held for a sequence that went with it must
@@ -249,11 +266,17 @@ impl Engine {
         self.write_out_draws();
         let discarded = core::mem::replace(self.active_catalog_mut(), saved);
         self.forget_vanished_cursor_tables(None);
+        self.carry_draws(&discarded);
+    }
+
+    /// The catalog a routine works on was put back and `discarded` is what
+    /// it was: no number a sequence gave out there is given out again.
+    pub(crate) fn carry_draws(&mut self, discarded: &Catalog) {
         if discarded.same_sequences(self.active_catalog()) {
             return;
         }
         let kept = self.active_catalog();
-        let mut drawn = drawn_in(&discarded, kept, kept);
+        let mut drawn = drawn_in(discarded, kept, kept);
         // one the block renamed or dropped is found by its OID
         drawn.extend(
             (crate::stmt_sequences::drawn_by_oid().into_iter())
@@ -261,7 +284,7 @@ impl Engine {
         );
         self.active_catalog_mut().raise_sequences(&drawn);
         let kept = self.active_catalog();
-        let other = |key: &str| oid_of(&discarded, key) != oid_of(kept, key);
+        let other = |key: &str| oid_of(discarded, key) != oid_of(kept, key);
         crate::stmt_sequences::copy_again(other, kept);
         self.forget_vanished_sequences();
     }

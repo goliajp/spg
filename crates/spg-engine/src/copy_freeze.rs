@@ -9,8 +9,13 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::shared_value::Shared;
 use crate::statistics::in_transaction::TxStatistics;
 use crate::{Engine, EngineError};
+
+/// Per table: the subtransaction that created it, and the one that last gave
+/// it new storage.
+type Marks = Shared<BTreeMap<u32, (Option<u32>, Option<u32>)>>;
 
 /// Which subtransaction made each table new, by OID. Subtransactions are
 /// numbered as they start; 0 is the transaction itself.
@@ -19,9 +24,19 @@ pub(crate) struct FreshTables {
     /// the open savepoints, innermost last, each with its subtransaction
     open: Vec<(String, u32)>,
     started: u32,
-    /// per table: the subtransaction that created it, and the one that
-    /// last gave it new storage
-    marks: BTreeMap<u32, (Option<u32>, Option<u32>)>,
+    marks: Marks,
+    /// no table is marked by a later subtransaction than this one
+    newest: u32,
+}
+
+/// Where [`FreshTables::go_back`] goes back to.
+#[derive(Debug)]
+pub(crate) struct FreshMark {
+    /// how many savepoints were open
+    open: usize,
+    started: u32,
+    marks: Marks,
+    newest: u32,
 }
 
 impl FreshTables {
@@ -37,9 +52,9 @@ impl FreshTables {
     /// `RELEASE`: the subtransactions from `name` inward end, and the
     /// tables they made new are new in the one around them.
     pub(crate) fn release(&mut self, name: &str) {
-        if let Some(ended) = self.end_from(name) {
+        if let Some(first) = self.end_from(name) {
             let parent = Some(self.current());
-            self.remap(&ended, parent);
+            self.remap(first, parent);
         }
     }
 
@@ -47,21 +62,51 @@ impl FreshTables {
     /// is not new any more, even a table truncated before them; a fresh
     /// subtransaction starts under the same name.
     pub(crate) fn rollback_to(&mut self, name: &str) {
-        if let Some(ended) = self.end_from(name) {
-            self.remap(&ended, None);
+        if let Some(first) = self.end_from(name) {
+            self.remap(first, None);
             self.savepoint(name);
         }
     }
 
-    fn end_from(&mut self, name: &str) -> Option<Vec<u32>> {
-        let at = self.open.iter().rposition(|(n, _)| n == name)?;
-        Some(self.open.drain(at..).map(|(_, s)| s).collect())
+    pub(crate) fn mark(&self) -> FreshMark {
+        FreshMark {
+            open: self.open.len(),
+            started: self.started,
+            marks: self.marks.clone(),
+            newest: self.newest,
+        }
     }
 
-    fn remap(&mut self, ended: &[u32], to: Option<u32>) {
+    /// Back to `mark`, whose open savepoints are all open still: the
+    /// subtransactions begun since abort, as after [`Self::rollback_to`];
+    /// without one, a statement is taken back to run again.
+    pub(crate) fn go_back(&mut self, mark: FreshMark) {
+        let since = self.open.get(mark.open).map(|(_, s)| *s);
+        self.open.truncate(mark.open);
+        if let Some(first) = since {
+            self.remap(first, None);
+        } else {
+            (self.started, self.newest) = (mark.started, mark.newest);
+            self.marks = mark.marks;
+        }
+    }
+
+    /// The subtransactions from `name` inward end: the first of them.
+    fn end_from(&mut self, name: &str) -> Option<u32> {
+        let at = self.open.iter().rposition(|(n, _)| n == name)?;
+        let first = self.open[at].1;
+        self.open.truncate(at);
+        Some(first)
+    }
+
+    /// The subtransactions from `first` on have ended.
+    fn remap(&mut self, first: u32, to: Option<u32>) {
+        if self.newest < first {
+            return;
+        }
         for (created, renewed) in self.marks.values_mut() {
             for mark in [created, renewed] {
-                if mark.is_some_and(|s| ended.contains(&s)) {
+                if mark.is_some_and(|s| s >= first) {
                     *mark = to;
                 }
             }
@@ -94,6 +139,7 @@ impl Engine {
         };
         self.with_tx_marks(|f, _| {
             let now = Some(f.current());
+            f.newest = f.newest.max(f.current());
             let (c, r) = f.marks.entry(oid).or_default();
             *(if created { c } else { r }) = now;
         });

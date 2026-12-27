@@ -218,7 +218,7 @@ impl Engine {
             .iter()
             .map(|(a, c)| alloc::format!("{a}.{c}"))
             .collect();
-        let before = self.active_catalog().clone();
+        let before = self.statement_mark();
         let run = Rows {
             alias: "__j",
             names: &names,
@@ -229,7 +229,7 @@ impl Engine {
         let table = match self.call_rows(&run, &rows) {
             Ok(t) => t,
             Err(e) => {
-                self.put_catalog_back(before);
+                self.undo_statement(before);
                 return Err(e);
             }
         };

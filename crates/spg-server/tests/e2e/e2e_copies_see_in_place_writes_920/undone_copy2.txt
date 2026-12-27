@@ -1,0 +1,461 @@
+# v/ROLLBACK TO on a copy, B between the savepoint and it, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# v/ROLLBACK TO on a copy, B before the savepoint, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# v/ROLLBACK TO on a copy, B still open, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+A ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+B COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# v/ROLLBACK TO on a copy, B before and after it, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ROLLBACK TO s => ROLLBACK
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+
+# v/ROLLBACK TO on a copy that took in what C committed, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+C CREATE TABLE x (i int) => CREATE TABLE
+C INSERT INTO o VALUES (7) => INSERT 0 1
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A ROLLBACK TO s => ROLLBACK
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => (7)
+? SELECT i FROM x => none
+
+# v/ROLLBACK TO undoes ALTER TABLE t, B before the ALTER, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ALTER TABLE t ADD COLUMN k int => ALTER TABLE
+A INSERT INTO t VALUES (5, 5, 5) => INSERT 0 1
+A ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+? SELECT * FROM t ORDER BY i => (2,2) (3,3) (4,4)
+
+# v/ROLLBACK TO undoes SET STATISTICS on t, B on both sides, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ALTER TABLE t ALTER COLUMN j SET STATISTICS 50 => ALTER TABLE
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A ROLLBACK TO s => ROLLBACK
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+? SELECT attstattarget FROM pg_attribute WHERE attrelid = 't'::regclass AND attname = 'j' => (NULL)
+
+# v/ROLLBACK TO undoes TRUNCATE t, B before it, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A TRUNCATE t => TRUNCATE TABLE
+A ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+
+# v/ROLLBACK TO a savepoint made in place, B while A is on the copy, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A CREATE TABLE z (i int) => CREATE TABLE
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ROLLBACK TO s => ROLLBACK
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+? SELECT to_regclass('z') => (NULL)
+
+# v/ROLLBACK TO a savepoint made in place, then a copy again, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A CREATE TABLE z (i int) => CREATE TABLE
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ROLLBACK TO s => ROLLBACK
+A CREATE TABLE y (i int) => CREATE TABLE
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4) (5,5)
+? SELECT to_regclass('z') => (NULL)
+
+# v/EXCEPTION undoes a row, B before the block, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$ => DO
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => (9)
+until a statement after a caught error runs on in its transaction block
+! As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$: ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block
+! A COMMIT: ROLLBACK
+! online: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! online: SELECT i FROM o ORDER BY i: none
+! follower: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! follower: SELECT i FROM o ORDER BY i: none
+! start 1: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! start 1: SELECT i FROM o ORDER BY i: none
+! start 2: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! start 2: SELECT i FROM o ORDER BY i: none
+
+# v/EXCEPTION undoes a row, B after the block, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$ => DO
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => (9)
+until a statement after a caught error runs on in its transaction block
+! As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$: ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block
+! A COMMIT: ROLLBACK
+! online: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! online: SELECT i FROM o ORDER BY i: none
+! follower: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! follower: SELECT i FROM o ORDER BY i: none
+! start 1: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! start 1: SELECT i FROM o ORDER BY i: none
+! start 2: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3)
+! start 2: SELECT i FROM o ORDER BY i: none
+
+# v/EXCEPTION undoes a row in the statement that makes the copy, B on both sides, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$ => DO
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => (9)
+until a statement after a caught error runs on in its transaction block
+! As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$: ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block
+! A COMMIT: ROLLBACK
+! online: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! online: SELECT i FROM o ORDER BY i: none
+! follower: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! follower: SELECT i FROM o ORDER BY i: none
+! start 1: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! start 1: SELECT i FROM o ORDER BY i: none
+! start 2: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! start 2: SELECT i FROM o ORDER BY i: none
+
+# v/EXCEPTION undoes a table made and one altered, B on both sides, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+As DO $$ BEGIN CREATE TABLE y (i int); INSERT INTO t VALUES (5, 5); ALTER TABLE u ADD COLUMN k int; INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$ => DO
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+? SELECT * FROM u ORDER BY i => (1,1) (2,2) (3,3)
+? SELECT i FROM o ORDER BY i => (9)
+? SELECT to_regclass('y') => (NULL)
+until a statement after a caught error runs on in its transaction block
+! As DO $$ BEGIN CREATE TABLE y (i int); INSERT INTO t VALUES (5, 5); ALTER TABLE u ADD COLUMN k int; INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$: ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block
+! A COMMIT: ROLLBACK
+! online: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! online: SELECT i FROM o ORDER BY i: none
+! follower: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! follower: SELECT i FROM o ORDER BY i: none
+! start 1: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! start 1: SELECT i FROM o ORDER BY i: none
+! start 2: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! start 2: SELECT i FROM o ORDER BY i: none
+
+# v/EXCEPTION under a savepoint that is rolled back, B between, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A SAVEPOINT s => SAVEPOINT
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$ => DO
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ROLLBACK TO s => ROLLBACK
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4)
+? SELECT i FROM o ORDER BY i => none
+until a statement after a caught error runs on in its transaction block
+! As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN INSERT INTO o VALUES (9); END $$: ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block
+
+# v/A DO waits for C and runs again, B meanwhile, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+C BEGIN => BEGIN
+C LOCK TABLE o IN ACCESS EXCLUSIVE MODE => LOCK TABLE
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO o VALUES (9); END $$ => WAITS
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+C COMMIT => COMMIT
+As => DO
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (5,5)
+? SELECT i FROM o ORDER BY i => (9)
+
+# v/A DO waits for C and runs again, B before it and after it, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+C BEGIN => BEGIN
+C LOCK TABLE o IN ACCESS EXCLUSIVE MODE => LOCK TABLE
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO o VALUES (9); END $$ => WAITS
+C COMMIT => COMMIT
+As => DO
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4) (5,5)
+? SELECT i FROM o ORDER BY i => (9)
+
+# v/A DO that makes the copy waits for C and runs again, B meanwhile, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+C BEGIN => BEGIN
+C LOCK TABLE o IN ACCESS EXCLUSIVE MODE => LOCK TABLE
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO o VALUES (9); END $$ => WAITS
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+C COMMIT => COMMIT
+As => DO
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (5,5)
+? SELECT i FROM o ORDER BY i => (9)
+
+# v/A DO waits for C, C made a table and committed rows, B meanwhile, REPEATABLE READ
+setup primary key
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+C BEGIN => BEGIN
+C CREATE TABLE x (i int) => CREATE TABLE
+C LOCK TABLE o IN ACCESS EXCLUSIVE MODE => LOCK TABLE
+C INSERT INTO o VALUES (7) => INSERT 0 1
+As DO $$ BEGIN INSERT INTO t VALUES (5, 5); INSERT INTO o VALUES (9); END $$ => WAITS
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+C COMMIT => COMMIT
+As => DO
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4) (5,5)
+? SELECT i FROM o ORDER BY i => (7) (9)
+? SELECT to_regclass('x') => (x)
+
+# v/GRANT on t, B before and after it, REPEATABLE READ
+setup primary key
+- CREATE ROLE seen_reader
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A GRANT SELECT ON t TO seen_reader => GRANT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4) (5,5)
+? SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT') => (t,f)
+until a GRANT in a transaction block keeps the rows others commit to its table
+! online: SELECT i, j FROM t ORDER BY i, j: (2,2) (3,3) (4,4) (5,5)
+! follower: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (5,5)
+! start 1: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (5,5)
+! start 2: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (5,5)
+
+# v/GRANT on t undone by ROLLBACK TO, B between, REPEATABLE READ
+setup primary key
+- CREATE ROLE seen_reader
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A CREATE TABLE z (i int) => CREATE TABLE
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A GRANT SELECT ON t TO seen_reader => GRANT
+A SAVEPOINT s => SAVEPOINT
+A GRANT INSERT ON t TO seen_reader => GRANT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+A ROLLBACK TO s => ROLLBACK
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+? SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT') => (t,f)
+until a GRANT in a transaction block keeps the rows others commit to its table
+! online: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4)
+! follower: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4)
+! start 1: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4)
+! start 2: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4)
+
+# v/GRANT on t undone by EXCEPTION, B on both sides, REPEATABLE READ
+setup primary key
+- CREATE ROLE seen_reader
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+As DO $$ BEGIN GRANT SELECT ON t TO seen_reader; INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN GRANT INSERT ON t TO seen_reader; END $$ => DO
+B BEGIN => BEGIN
+B UPDATE t SET j = 22 WHERE i = 2 => UPDATE 1
+B COMMIT => COMMIT
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,22) (3,3) (4,4)
+? SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT') => (f,t)
+until a statement after a caught error runs on in its transaction block
+! As DO $$ BEGIN GRANT SELECT ON t TO seen_reader; INSERT INTO t VALUES (3, 0); EXCEPTION WHEN unique_violation THEN GRANT INSERT ON t TO seen_reader; END $$: ERROR 25P02 current transaction is aborted, commands ignored until end of transaction block
+! A COMMIT: ROLLBACK
+! online: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! online: SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT'): (f,f)
+! follower: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! follower: SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT'): (f,f)
+! start 1: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! start 1: SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT'): (f,f)
+! start 2: SELECT i, j FROM t ORDER BY i, j: (2,22) (3,3)
+! start 2: SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT'): (f,f)
+
+# v/GRANT on t waits for C altering o, B meanwhile, REPEATABLE READ
+setup primary key
+- CREATE ROLE seen_reader
+A BEGIN ISOLATION LEVEL REPEATABLE READ => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+C BEGIN => BEGIN
+C ALTER TABLE o ADD COLUMN k int => ALTER TABLE
+A GRANT SELECT ON o, t TO seen_reader => WAITS
+B BEGIN => BEGIN
+B DELETE FROM t WHERE i = 1 => DELETE 1
+B COMMIT => COMMIT
+C COMMIT => COMMIT
+A => GRANT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A COMMIT => COMMIT
+? SELECT i, j FROM t ORDER BY i, j => (2,2) (3,3) (4,4) (5,5)
+? SELECT has_table_privilege('seen_reader', 't', 'SELECT'), has_table_privilege('seen_reader', 't', 'INSERT') => (t,f)
+? SELECT * FROM o => none
+until a GRANT in a transaction block waits for its tables, and keeps the rows others commit to them
+! A GRANT SELECT ON o, t TO seen_reader: GRANT
+! A : WAITS
+! online: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (5,5)
+! follower: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (5,5)
+! start 1: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (5,5)
+! start 2: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (5,5)

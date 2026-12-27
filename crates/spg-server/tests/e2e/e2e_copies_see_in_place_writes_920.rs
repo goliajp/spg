@@ -17,9 +17,12 @@
 //! a row lost by a block on an imported snapshot, a refusal of a SERIALIZABLE
 //! COMMIT, a function's NULL, the wording of a 40001. `before_commit.txt`
 //! holds those of a block that reads, or whose keys are checked against, what
-//! another one wrote in place while it is still at work. What SPG says in
-//! them today is written down beside PostgreSQL's answers, and a test is red
-//! as soon as it says anything else.
+//! another one wrote in place while it is still at work. In `undone_copy.txt`
+//! and `undone_copy2.txt` some differ because a statement after a caught error
+//! answers 25P02 in a transaction block, or because a GRANT in one does not
+//! wait and loses rows others commit. What SPG says in them today is written
+//! down beside PostgreSQL's answers, and a test is red as soon as it says
+//! anything else.
 
 pub(crate) mod play;
 mod session;
@@ -83,6 +86,20 @@ fn partitions_and_waits_for_a_lock() {
 fn a_copy_commits_after_a_statement_was_undone() {
     play::all(include_str!(
         "e2e_copies_see_in_place_writes_920/undone.txt"
+    ));
+}
+
+#[test]
+fn a_copy_commits_after_something_on_it_was_undone() {
+    play::all(include_str!(
+        "e2e_copies_see_in_place_writes_920/undone_copy.txt"
+    ));
+}
+
+#[test]
+fn a_copy_commits_after_something_on_it_was_undone_continued() {
+    play::all(include_str!(
+        "e2e_copies_see_in_place_writes_920/undone_copy2.txt"
     ));
 }
 

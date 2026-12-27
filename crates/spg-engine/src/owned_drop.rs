@@ -56,9 +56,11 @@ impl Engine {
         let mut found: Vec<(u32, String, Vec<String>)> = Vec::new();
         let mut bodies = None;
         for (oid, item) in owned {
-            let before = self.sess().pending_notices.len();
-            let _: crate::QueryResult = self.drop_one_owned(&item, &mut bodies)?;
-            let raised = self.sess_mut().pending_notices.split_off(before);
+            let (dropped, mut raised) = self.notices_of(|e| e.drop_one_owned(&item, &mut bodies));
+            if let Err(e) = dropped {
+                self.sess_mut().pending_notices.append(&mut raised);
+                return Err(e);
+            }
             let mut dependents = Vec::new();
             for n in raised {
                 // one owned object gone with another is not reported, and

@@ -8,12 +8,14 @@
 //! as those types before the statement is read again.
 
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use spg_sql::ast::{Expr, Statement};
 use spg_sql::namespace::{SEP, bare_of, schema_of};
 use spg_storage::{Catalog, ColumnSchema, DataType, OidClass, Value};
 
+use crate::users::UserStore;
 use crate::{Engine, EngineError};
 
 /// The type of each result column, a user type by its name.
@@ -110,14 +112,25 @@ fn marker() -> Marker {
 
 /// What a path was read from: which reading of the session's
 /// `search_path` (a new one for each SET, RESET or role change), whether
-/// the temporary schema was made, the schemas and their ACLs, and the
-/// types and relations, which any session may change.
+/// the temporary schema was made, the schemas with their ACLs and owners,
+/// the types and relations, and the roles, which any session may change.
 #[derive(Debug, Clone)]
 struct Stamp {
     generation: u64,
     temp_made: bool,
     schemas: spg_storage::SchemaMark,
     types: spg_storage::TypeTablesMark,
+    roles: RoleMark,
+}
+
+/// The committed roles, which say whether a role is a superuser, and those
+/// of the open transaction, once it changed any, which say what a role is a
+/// member of. Holding them makes the next write to either copy it, so roles
+/// still shared with the mark are the same roles.
+#[derive(Debug, Clone)]
+struct RoleMark {
+    committed: Arc<UserStore>,
+    own: Option<Arc<UserStore>>,
 }
 
 /// Whether a type a name read as when `then` was taken is gone from `now`.
@@ -191,7 +204,8 @@ impl Engine {
         let same = s.type_path.generation == then.stamp.generation
             && s.temp_namespace_made == then.stamp.temp_made
             && (self.active_catalog()).schemas_unchanged(&then.stamp.schemas)
-            && (self.active_catalog()).type_tables_unchanged(&then.stamp.types);
+            && (self.active_catalog()).type_tables_unchanged(&then.stamp.types)
+            && self.roles_unchanged(&then.stamp.roles);
         (!same).then(|| self.type_reading())
     }
 
@@ -202,7 +216,25 @@ impl Engine {
             temp_made: s.temp_namespace_made,
             schemas: self.active_catalog().schema_mark(),
             types: self.active_catalog().type_tables_mark(),
+            roles: RoleMark {
+                committed: self.world.users.clone(),
+                own: self.own_roles().cloned(),
+            },
         }
+    }
+
+    /// The roles as the open transaction has changed them.
+    fn own_roles(&self) -> Option<&Arc<UserStore>> {
+        let state = self.current_tx.and_then(|tx| self.tx_catalogs.get(&tx));
+        state.and_then(|state| state.copy.users.as_ref())
+    }
+
+    fn roles_unchanged(&self, mark: &RoleMark) -> bool {
+        Arc::ptr_eq(&self.world.users, &mark.committed)
+            && match (self.own_roles(), &mark.own) {
+                (Some(now), Some(then)) => Arc::ptr_eq(now, then),
+                (now, then) => now.is_none() && then.is_none(),
+            }
     }
 
     /// The schemas a bare name is looked for in, in order, as PostgreSQL
@@ -282,7 +314,7 @@ impl Engine {
             return Ok(None);
         }
         if entry.types == types {
-            let prepared = alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements);
+            let prepared = Arc::make_mut(&mut self.sess_mut().prepared_statements);
             if let Some(entry) = prepared.get_mut(name) {
                 entry.path = path;
             }
@@ -310,11 +342,60 @@ impl Engine {
         }
         let zone_bind = self.zone_bind(&body, &declared, inferred);
         let result_types = super::result_types(&body, &result, &declared);
-        let prepared = alloc::sync::Arc::make_mut(&mut self.sess_mut().prepared_statements);
+        let prepared = Arc::make_mut(&mut self.sess_mut().prepared_statements);
         if let Some(entry) = prepared.get_mut(name) {
             (entry.body, entry.zone_bind, entry.result_types) = (*body, zone_bind, result_types);
             (entry.types, entry.path) = (types, path);
         }
         Ok(Some(params))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::IMPLICIT_TX;
+
+    #[test]
+    fn a_membership_undone_in_a_block_moves_the_reading_back() {
+        let mut e = Engine::new();
+        let run = |e: &mut Engine, sql: &str| {
+            e.execute(sql).unwrap_or_else(|err| panic!("{sql}: {err}"));
+        };
+        for sql in [
+            "CREATE ROLE u",
+            "CREATE ROLE g",
+            "CREATE SCHEMA s",
+            "GRANT USAGE ON SCHEMA s TO g",
+            "GRANT g TO u WITH ADMIN TRUE, INHERIT FALSE",
+            "SET ROLE u",
+            "SET search_path = s, pg_catalog",
+            "BEGIN",
+            "SAVEPOINT a",
+        ] {
+            run(&mut e, sql);
+        }
+        let moved = |e: &mut Engine, then: &TypeReading| {
+            let now = e.seeing_tx(IMPLICIT_TX, |e| e.type_reading_moved(then));
+            now.map(|now| now.path != then.path)
+        };
+        let reading = |e: &mut Engine| e.seeing_tx(IMPLICIT_TX, |e| e.type_reading());
+        let grant = "GRANT g TO u WITH INHERIT TRUE";
+        for undo in ["ROLLBACK TO a", "ROLLBACK"] {
+            let before = reading(&mut e);
+            assert_eq!(moved(&mut e, &before), None);
+            run(&mut e, grant);
+            assert_eq!(moved(&mut e, &before), Some(true), "{grant}");
+            let granted = reading(&mut e);
+            run(&mut e, undo);
+            assert_eq!(moved(&mut e, &granted), Some(true), "{undo}");
+        }
+        let before = reading(&mut e);
+        run(
+            &mut e,
+            "DO $$ BEGIN GRANT g TO u WITH INHERIT TRUE; RAISE EXCEPTION 'x'; \
+             EXCEPTION WHEN raise_exception THEN NULL; END $$",
+        );
+        assert_ne!(moved(&mut e, &before), Some(true));
     }
 }

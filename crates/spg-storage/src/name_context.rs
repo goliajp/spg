@@ -187,7 +187,7 @@ impl crate::Catalog {
     /// `None` is the datadir's own. Same shape as
     /// [`Catalog::set_search_path`].
     pub fn set_database(&mut self, database: Option<String>) {
-        self.names.database = database;
+        self.own_names().database = database;
     }
 
     /// The database this catalog's OWN context names — not the calling
@@ -213,7 +213,7 @@ impl crate::Catalog {
     /// catalog serves every connection, so a per-session answer has to be
     /// re-installed on each switch. An empty path reaches no schema.
     pub fn set_search_path(&mut self, path: Vec<String>) {
-        self.names.search_path = path;
+        self.own_names().search_path = path;
     }
 
     /// The search path this catalog's OWN context holds — not the calling
@@ -251,7 +251,12 @@ impl crate::Catalog {
     /// 9.2.0 — install a single-session host's whole name context; see
     /// [`Catalog::set_search_path`].
     pub fn set_name_context(&mut self, names: NameContext) {
-        self.names = names;
+        self.names = Arc::new(names);
+    }
+
+    /// This catalog's own context, to change it in no clone.
+    pub(crate) fn own_names(&mut self) -> &mut NameContext {
+        Arc::make_mut(&mut self.names)
     }
 
     /// The name context lookups use right now; see this module.

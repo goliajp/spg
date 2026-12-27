@@ -62,17 +62,20 @@ impl Engine {
         // a cast constant is evaluated as a row would evaluate it; the notices
         // and MySQL warnings it raises are the run's to raise
         let ctx = self.ev_ctx(&[], None);
-        let raised = self.eval_notices.lock().len();
+        let mut before = core::mem::take(&mut *self.eval_notices.lock());
         let row = spg_storage::Row::new(Vec::new());
         for c in casts.iter().filter(|_| !replay) {
             let read = crate::mysql_div_zero::quietly(|| crate::eval::eval_expr(c, &row, &ctx));
             if let Err(e) = read
                 && !domain_input(self.active_catalog(), c)
             {
+                let mut raised = self.eval_notices.lock();
+                before.append(&mut raised);
+                *raised = before;
                 return Err(e.into());
             }
         }
-        self.eval_notices.lock().truncate(raised);
+        *self.eval_notices.lock() = before;
         // MySQL reads such a literal by its leading number, with a warning
         if cols.is_empty() || self.sess().speaks_mysql {
             return Ok(());

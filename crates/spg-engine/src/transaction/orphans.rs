@@ -25,11 +25,11 @@ impl Engine {
         let live = self.check_snapshot();
         let mysql = self.sess().speaks_mysql;
         for name in st.written_tables() {
-            let Some(parent) = st.catalog.get_by_key(&name) else {
+            let Some(parent) = st.copy.catalog.get_by_key(&name) else {
                 continue;
             };
-            let targets = referenced_tables(&st.catalog, &name);
-            for child in st.catalog.iter_tables() {
+            let targets = referenced_tables(&st.copy.catalog, &name);
+            for child in st.copy.catalog.iter_tables() {
                 let on = &child.schema().name;
                 if st.unchecked_fk_tables.contains(on) {
                     continue;
@@ -39,7 +39,7 @@ impl Engine {
                 let keys = (child.schema().foreign_keys.iter())
                     .filter(|fk| !fk_deferred_in(st, fk) && !unfired(*fk));
                 for fk in keys {
-                    let Some(columns) = referenced_columns(&st.catalog, &targets, fk) else {
+                    let Some(columns) = referenced_columns(&st.copy.catalog, &targets, fk) else {
                         continue;
                     };
                     let lost = lost_keys(parent, &columns, versions, &live, mysql);
@@ -54,8 +54,8 @@ impl Engine {
                         .map(|(_, row)| row.values.clone())
                         .collect();
                     let found = enforce_fk_inserts(
-                        &st.catalog,
-                        &crate::bind_names::exact_name(&st.catalog, on),
+                        &st.copy.catalog,
+                        &crate::bind_names::exact_name(&st.copy.catalog, on),
                         core::slice::from_ref(fk),
                         &left,
                         mysql,

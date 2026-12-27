@@ -106,10 +106,10 @@ impl Engine {
             return;
         };
         // only numbers given on both sides since the copy was taken move
-        if st.aligned.next_oid() == self.world.catalog.next_oid() {
+        if st.copy.aligned.next_oid() == self.world.catalog.next_oid() {
             return;
         }
-        let (now, aligned) = (st.catalog.clone(), st.aligned.clone());
+        let (now, aligned) = (st.copy.catalog.clone(), st.copy.aligned.clone());
         for c in self.sess_mut().cursors.values_mut() {
             c.numbers.renumber(&|oid| {
                 if aligned.object_for_oid(OidClass::Table, oid).is_some() {

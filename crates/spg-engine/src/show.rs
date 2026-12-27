@@ -184,7 +184,7 @@ impl Engine {
         }
         // Session-set parameters surface here too — except the engine's own and PostgreSQL's, which
         // MySQL would refuse to SET: a dotted name and one only PostgreSQL's inventory knows.
-        for (k, v) in &self.sess().session_params {
+        for (k, v) in self.sess().session_params.iter() {
             // Both PostgreSQL tables, because they are not the same list: `canonical_gucs` is what
             // `SHOW` and `pg_settings` render, and `PG_GUC_CONTEXTS` is the fuller catalogue —
             // `default_transaction_read_only` is only in the second, and asking one of them let it

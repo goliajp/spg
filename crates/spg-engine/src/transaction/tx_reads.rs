@@ -143,13 +143,13 @@ impl Engine {
         let cat = if st.in_place {
             &self.world.catalog
         } else {
-            &st.catalog
+            &st.copy.catalog
         };
         let changed = |key: &str| {
             let Some(table) = cat.get_by_key(key) else {
                 return true;
             };
-            let unchanged = st.aligned.get_by_key(key).is_some_and(|base| {
+            let unchanged = st.copy.aligned.get_by_key(key).is_some_and(|base| {
                 if st.rebase_poisoned {
                     table.shares_hot_rows_with(base)
                 } else {

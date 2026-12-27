@@ -266,7 +266,8 @@ impl crate::Engine {
     /// describes, and everything derived from it current.
     pub fn restore_session_image(&mut self, image: &SessionImage) {
         let s = self.sess_settings_mut();
-        s.session_params = image.params.iter().cloned().collect();
+        s.session_params =
+            alloc::collections::BTreeMap::from_iter(image.params.iter().cloned()).into();
         s.speaks_mysql = image.speaks_mysql;
         s.backslash_escapes = image.backslash_escapes;
         s.mysql_strict = image.mysql_strict;

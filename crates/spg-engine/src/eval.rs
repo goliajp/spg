@@ -597,7 +597,7 @@ impl<'a> EvalContext<'a> {
         // how a binary string renders as text: latin-1 bytes or PG's `\x…`
         self.render_style.mysql = mysql;
         self.engine = Some(engine);
-        self.session_gucs = Some(&engine.sess().session_params);
+        self.session_gucs = Some(&*engine.sess().session_params);
         self.own_settings = engine.own_settings();
         // the host's zone database, for a zone written in the expression
         self.tz_offset_fn = engine.tz_offset_fn;

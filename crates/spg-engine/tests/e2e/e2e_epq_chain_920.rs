@@ -144,3 +144,43 @@ fn a_statement_after_a_body_that_panicked_leaves_rows_committed_meanwhile() {
         "0:101,1:100,2:0"
     );
 }
+
+/// A statement a panic ended, sent by the prepared entry, leaves the notices
+/// to the next one sent that way: what its first run raised is not sent,
+/// for it runs again after its wait.
+#[test]
+fn a_notice_after_a_panic_is_raised_once_by_a_statement_that_waited() {
+    let mut root = Engine::new();
+    root.detach_world();
+    let (mut a, mut b) = (root.connect(), root.connect());
+    for sql in [
+        "CREATE TABLE t (id int)",
+        "CREATE FUNCTION say() RETURNS int LANGUAGE plpgsql AS \
+         $$BEGIN RAISE NOTICE 'said'; RETURN 1; END$$",
+        "SELECT pg_advisory_lock(7)",
+    ] {
+        on(&mut a, 1, sql, AUTO).expect(sql);
+    }
+    let prepared = |b: &mut Engine, sql: &str| {
+        b.set_current_session(2);
+        let stmt = b.enter_read().prepare(sql).expect(sql);
+        let _scope = b.enter_injection_scope();
+        b.enter_write().execute_prepared_in(stmt, &[], AUTO)
+    };
+    let boom = "SELECT spg_injection_attach('planner_first_row_fetch', 'error:boom')";
+    on(&mut b, 2, boom, AUTO).unwrap();
+    let left = prepared(&mut b, "SELECT id FROM t");
+    assert!(matches!(left, Err(EngineError::Internal(_))), "{left:?}");
+    b.injection_store().detach("planner_first_row_fetch");
+    let _ = b.take_notices();
+    let sql = "SELECT say() + (pg_advisory_lock(7) IS NULL)::int";
+    let first = prepared(&mut b, sql);
+    assert!(
+        matches!(first, Err(EngineError::LockWouldBlock)),
+        "{first:?}"
+    );
+    on(&mut a, 1, "SELECT pg_advisory_unlock(7)", AUTO).unwrap();
+    prepared(&mut b, sql).unwrap();
+    let said: Vec<_> = b.take_notices().into_iter().map(|n| n.message).collect();
+    assert_eq!(said, ["said"]);
+}

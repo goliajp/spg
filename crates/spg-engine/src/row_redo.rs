@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use spg_storage::keyed_redo::{KeyedChange, TableChanges};
 use spg_storage::{Catalog, Row, Table, Value};
 
-use crate::{EngineError, TxId};
+use crate::{EngineError, TxId, transaction::TxCopy};
 
 mod subscriber;
 
@@ -201,7 +201,7 @@ impl crate::Engine {
             if !mysql {
                 st.in_place = true;
                 st.stamped_world = true;
-                st.catalog = Catalog::new();
+                st.copy.catalog = Catalog::new();
             }
         }
     }
@@ -219,17 +219,16 @@ impl crate::Engine {
         let Some(tx) = self.own_open_tx() else {
             return;
         };
-        let copy = self.own_tx_in_place().then(|| {
-            let mut c = self.world.catalog.clone();
-            c.clear_dirty_tables();
-            c
-        });
+        // what others committed since BEGIN is no change of its own; in place,
+        // it has locked no table for itself and changed no role
+        let copy = (self.own_tx_in_place())
+            .then(|| TxCopy::of(&self.world.catalog, self.world.commit_epoch));
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             st.rebase_poisoned = true;
-            if let Some(copy) = copy {
-                // not its own changes; COMMIT looks for what others commit later
-                st.aligned = copy.clone();
-                (st.in_place, st.catalog) = (false, copy);
+            if let Some(mut copy) = copy {
+                // COMMIT still looks for what others commit from now on
+                copy.rebased_at_epoch = st.copy.rebased_at_epoch;
+                (st.in_place, st.copy) = (false, copy);
             }
         }
     }
@@ -409,7 +408,7 @@ impl crate::Engine {
         }
         // The catalog's record of what it changed is kept by key, which is
         // what a record must name a table by.
-        net_changes(&st.catalog, st.catalog.dirty_tables(), &versions)
+        net_changes(&st.copy.catalog, st.copy.catalog.dirty_tables(), &versions)
     }
 
     /// If the calling thread's transaction is in row-redo mode, end it

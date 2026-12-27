@@ -13,11 +13,53 @@
 //! copy was lost: the next row after `BEGIN; ALTER TABLE …; INSERT …;
 //! COMMIT` took the number that INSERT had just used.
 
+use alloc::string::String;
 use alloc::vec::Vec;
+
+use spg_storage::SequenceDef;
 
 use crate::Engine;
 
+use super::identity::{key_of, oid_of};
 use super::implicit_sequences;
+
+/// A sequence a transaction restarted, and where it stood before.
+#[derive(Debug, Clone)]
+pub(crate) struct Restart {
+    /// how many savepoints were open
+    depth: usize,
+    /// its OID in the committed catalog, which never changes; none for one
+    /// the transaction made
+    committed: Option<u32>,
+    here: Here,
+    /// the last value, and whether it was given out
+    before: (i64, bool),
+}
+
+/// What the transaction and the statement know the sequence by.
+#[derive(Debug, Clone)]
+enum Here {
+    Oid(u32),
+    /// one without an OID
+    Key(String),
+    /// a rollback took it away
+    Gone,
+}
+
+impl Restart {
+    /// The OID of a sequence the transaction made, numbered again when the
+    /// transaction takes in what others commit.
+    pub(super) fn made(&self) -> Option<u32> {
+        match self.here {
+            Here::Oid(oid) if self.committed.is_none() => Some(oid),
+            _ => None,
+        }
+    }
+
+    pub(super) fn renumber(&mut self, now: Option<u32>) {
+        self.here = now.map_or(Here::Gone, Here::Oid);
+    }
+}
 
 impl Engine {
     /// Sequence `key` as this statement sees it, standing where it stands
@@ -105,38 +147,46 @@ impl Engine {
         Ok(self.world.catalog.raise_counters(bytes)?)
     }
 
-    /// Put sequence `key` back to `value`, so its next value is `value`,
-    /// as part of the running transaction.
-    pub(crate) fn restart_sequence(&mut self, key: &str, value: i64) {
+    /// Where sequence `key` stands for the running statement, its own draws
+    /// included: what a restart puts back when it is undone.
+    pub(crate) fn sequence_position(&self, key: &str) -> Option<(i64, bool)> {
+        crate::stmt_sequences::position(key, self.sequence_oid(key))
+            .or_else(|| self.live_sequence(key).map(|d| (d.last_value, d.is_called)))
+    }
+
+    /// Put sequence `key`, which stood at `before`, back to `value`, so its
+    /// next value is `value`, as part of the running transaction.
+    fn restart_sequence(&mut self, key: &str, before: (i64, bool), value: i64) {
         // none: the running transaction made it and alone has it
         let shared = self.shared_sequence_key(key);
-        if let Some(at) = &shared
-            && let Some(w) = self.world.catalog.sequence(at)
-        {
-            let before = (w.last_value, w.is_called);
-            if let Some(st) = self.current_tx.and_then(|t| self.tx_catalogs.get_mut(&t)) {
-                let depth = st.savepoints.len() + st.place_savepoints.len();
-                st.sequence_undo
-                    .push((depth, at.clone().into_owned(), before.0, before.1));
-            }
+        let committed = (shared.as_ref()).and_then(|at| oid_of(&self.world.catalog, at));
+        let here = (self.sequence_oid(key)).map_or_else(|| Here::Key(key.into()), Here::Oid);
+        if let Some(st) = self.current_tx.and_then(|t| self.tx_catalogs.get_mut(&t)) {
+            let depth = st.savepoints.len() + st.place_savepoints.len();
+            st.sequence_undo.push(Restart {
+                depth,
+                committed,
+                here,
+                before,
+            });
         }
         if let Some(seq) = shared.and_then(|at| self.world.catalog.sequence_mut(&at)) {
-            seq.last_value = value;
-            seq.is_called = false;
+            (seq.last_value, seq.is_called) = (value, false);
         }
         if let Some(seq) = self.active_catalog_mut().sequence_mut(key) {
-            seq.last_value = value;
-            seq.is_called = false;
+            (seq.last_value, seq.is_called) = (value, false);
             crate::stmt_sequences::refresh(key, seq);
         }
     }
 
-    /// `ALTER SEQUENCE … RESTART` put `name` back: that is the transaction's
-    /// to keep or take back.
-    pub(crate) fn keep_restart(&mut self, name: &str, restarted: bool) {
-        if restarted && let Some(def) = self.active_catalog().sequence(name) {
+    /// `ALTER SEQUENCE … RESTART` put `name` back from `before`: that is the
+    /// transaction's to keep or take back.
+    pub(crate) fn keep_restart(&mut self, name: &str, before: Option<(i64, bool)>) {
+        if let Some(before) = before
+            && let Some(def) = self.active_catalog().sequence(name)
+        {
             let last = def.last_value;
-            self.restart_sequence(name, last);
+            self.restart_sequence(name, before, last);
         }
     }
 
@@ -158,7 +208,9 @@ impl Engine {
             })
             .collect();
         for (key, start, (table, column)) in owned {
-            self.restart_sequence(&key, start);
+            if let Some(before) = self.sequence_position(&key) {
+                self.restart_sequence(&key, before, start);
+            }
             // and the floor a column keeps under its counter goes with it
             if let Some(t) = self.active_catalog_mut().get_by_key_mut(&table)
                 && let Some(pos) = t.schema().column_position(&column)
@@ -180,12 +232,53 @@ impl Engine {
             st.savepoints.len() + st.place_savepoints.len()
         };
         let (undone, kept): (Vec<_>, Vec<_>) =
-            st.sequence_undo.drain(..).partition(|(d, ..)| *d >= from);
+            st.sequence_undo.drain(..).partition(|r| r.depth >= from);
         st.sequence_undo = kept;
-        for (_, key, last, called) in undone.into_iter().rev() {
-            if let Some(seq) = self.world.catalog.sequence_mut(&key) {
-                seq.last_value = last;
-                seq.is_called = called;
+        for r in undone.iter().rev() {
+            self.put_restart_back(tx, r);
+        }
+    }
+
+    /// Take back the restarts since the transaction had made `n` of them.
+    pub(crate) fn undo_restarts_since(&mut self, tx: crate::TxId, n: usize) {
+        let Some(st) = self.tx_catalogs.get_mut(&tx) else {
+            return;
+        };
+        let undone = st.sequence_undo.split_off(n.min(st.sequence_undo.len()));
+        for r in undone.iter().rev() {
+            self.put_restart_back(tx, r);
+        }
+    }
+
+    /// The sequence stands where it stood before `r`, in each place that has
+    /// it: the transaction's copy, the committed catalog and what the running
+    /// statement holds, which it writes out as it ends.
+    fn put_restart_back(&mut self, tx: crate::TxId, r: &Restart) {
+        let mut stands = None;
+        let mut put = |seq: Option<&mut SequenceDef>| {
+            if let Some(seq) = seq {
+                (seq.last_value, seq.is_called) = r.before;
+                stands = Some(seq.clone());
+            }
+        };
+        if let Some(st) = self.tx_catalogs.get_mut(&tx) {
+            let cat = &mut st.copy.catalog;
+            let key = match &r.here {
+                Here::Oid(oid) => key_of(cat, *oid).map(String::from),
+                Here::Key(key) => Some(key.clone()),
+                Here::Gone => None,
+            };
+            put(key.and_then(|k| cat.sequence_mut(&k)));
+        }
+        let at = r.committed.and_then(|oid| key_of(&self.world.catalog, oid));
+        if let Some(at) = at.map(String::from) {
+            put(self.world.catalog.sequence_mut(&at));
+        }
+        if let Some(def) = stands {
+            match &r.here {
+                Here::Oid(oid) => crate::stmt_sequences::refresh_oid(*oid, &def),
+                Here::Key(key) => crate::stmt_sequences::refresh(key, &def),
+                Here::Gone => {}
             }
         }
     }
@@ -195,8 +288,8 @@ impl Engine {
     pub(crate) fn settle_sequence_restarts(&mut self, tx: crate::TxId) {
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
             let depth = st.savepoints.len() + st.place_savepoints.len();
-            for (d, ..) in &mut st.sequence_undo {
-                *d = (*d).min(depth);
+            for r in &mut st.sequence_undo {
+                r.depth = r.depth.min(depth);
             }
         }
     }

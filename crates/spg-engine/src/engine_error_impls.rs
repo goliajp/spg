@@ -55,6 +55,9 @@ pub enum EngineError {
     InFailedTransaction,
     /// A row lock another transaction holds, with the policy `Wait`: the
     /// server retries outside the engine lock, where waiting stops no one.
+    /// Who gets it runs the statement again or calls
+    /// `Engine::abort_after_failed_wait`; the notices raised so far are not
+    /// in `Engine::take_notices` before that.
     LockWouldBlock,
     /// A `SERIALIZABLE READ ONLY DEFERRABLE` transaction waits for every
     /// concurrent serializable writer; as with `LockWouldBlock` the host

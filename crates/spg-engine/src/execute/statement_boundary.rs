@@ -32,6 +32,7 @@ impl Engine {
         crate::stmt_sequences::clear();
         crate::stmt_large_objects::clear();
         crate::stmt_ranges::set_statement(self.active_catalog());
+        let outermost = self.begin_notice_pass();
         let result = self
             .check_mysql_temporal_declarations(&stmt)
             .and_then(|()| self.execute_stmt_with_cancel(stmt, cancel));
@@ -42,7 +43,10 @@ impl Engine {
         // what a first run matched, its wait note and what it holds meanwhile
         // last only while it waits to run again; asked here, where the
         // statement ends, not where a trigger's statement inside it does
-        if !matches!(result, Err(EngineError::LockWouldBlock)) {
+        let waits = matches!(result, Err(EngineError::LockWouldBlock));
+        // a wait that failed its block is run again only to say so
+        self.end_notice_pass(outermost, waits && !self.current_tx_aborted());
+        if !waits {
             if hosts {
                 self.clear_epq();
             }

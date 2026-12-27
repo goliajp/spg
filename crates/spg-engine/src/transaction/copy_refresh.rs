@@ -38,19 +38,19 @@ impl Engine {
     pub(super) fn installed_over_unseen_rows(&self, st: &TxState) -> Option<String> {
         let unseen = |key: &&String| {
             let (Some(mine), Some(now)) = (
-                st.catalog.get_by_key(key),
+                st.copy.catalog.get_by_key(key),
                 self.world.catalog.table_arc_by_key(key),
             ) else {
                 return false;
             };
-            let Some(base) = st.aligned.table_arc_by_key(key) else {
+            let Some(base) = st.copy.aligned.table_arc_by_key(key) else {
                 return true;
             };
             !Arc::ptr_eq(&base, &now)
-                && !st.exclusive_tables.contains(*key)
+                && !st.copy.exclusive_tables.contains(*key)
                 && core::ptr::eq(mine.schema(), base.schema())
         };
-        st.catalog.dirty_tables().iter().find(unseen).cloned()
+        st.copy.catalog.dirty_tables().iter().find(unseen).cloned()
     }
 
     /// Before a statement, when others have committed since: every table
@@ -65,7 +65,7 @@ impl Engine {
         let Some(st) = self.tx_catalogs.get_mut(&tx) else {
             return Ok(());
         };
-        if st.rebased_at_epoch == epoch {
+        if st.copy.rebased_at_epoch == epoch {
             return Ok(());
         }
         // the registries first, as COMMIT merges them: another's new objects
@@ -76,10 +76,13 @@ impl Engine {
         let Some(st) = self.tx_catalogs.get_mut(&tx) else {
             return Ok(());
         };
-        let left = cursors.then(|| st.catalog.clone());
-        st.catalog
-            .merge_registries_from(&self.world.catalog, &st.aligned);
-        st.catalog.merge_nontable_objects_from(&self.world.catalog);
+        let left = cursors.then(|| st.copy.catalog.clone());
+        st.copy
+            .catalog
+            .merge_registries_from(&self.world.catalog, &st.copy.aligned);
+        st.copy
+            .catalog
+            .merge_nontable_objects_from(&self.world.catalog);
         self.renumber_made_in(tx, made);
         if let Some(left) = left {
             self.renumber_cursor_tables(tx, &left);
@@ -88,27 +91,29 @@ impl Engine {
             return Ok(());
         };
         for key in self.world.catalog.table_names() {
-            if st.catalog.dirty_tables().contains(&key) || st.exclusive_tables.contains(&key) {
+            if st.copy.catalog.dirty_tables().contains(&key)
+                || st.copy.exclusive_tables.contains(&key)
+            {
                 continue;
             }
-            st.catalog.adopt_table_from(&self.world.catalog, &key);
+            st.copy.catalog.adopt_table_from(&self.world.catalog, &key);
         }
         // and one another transaction dropped is gone
-        for key in st.catalog.table_names() {
-            let untouched =
-                !st.catalog.dirty_tables().contains(&key) && !st.exclusive_tables.contains(&key);
+        for key in st.copy.catalog.table_names() {
+            let untouched = !st.copy.catalog.dirty_tables().contains(&key)
+                && !st.copy.exclusive_tables.contains(&key);
             if untouched
-                && st.aligned.get_by_key(&key).is_some()
+                && st.copy.aligned.get_by_key(&key).is_some()
                 && self.world.catalog.get_by_key(&key).is_none()
             {
-                st.catalog.remove_table_unchanged(&key);
+                st.copy.catalog.remove_table_unchanged(&key);
             }
         }
         self.fold_committed_rows_into_copy(None)?;
-        let aligned = self.world.catalog.clone();
+        let aligned = Arc::new(self.world.catalog.clone());
         if let Some(st) = self.tx_catalogs.get_mut(&tx) {
-            st.aligned = aligned;
-            st.rebased_at_epoch = epoch;
+            st.copy.aligned = aligned;
+            st.copy.rebased_at_epoch = epoch;
         }
         Ok(())
     }

@@ -69,6 +69,8 @@ impl<'a> Scene<'a> {
                 scene.followed = false;
             } else if let Some(sql) = line.strip_prefix("- ") {
                 scene.setup.push(sql.into());
+            } else if line.starts_with("until ") {
+                // what has to be repaired before the `!` lines below it go
             } else if let Some(known) = line.strip_prefix('!') {
                 scene.known.push(known.split_once(' ').expect(line));
             } else {

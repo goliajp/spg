@@ -3820,7 +3820,7 @@ impl Engine {
         let cat = if st.in_place {
             &self.world.catalog
         } else {
-            &st.catalog
+            &st.copy.catalog
         };
         let tables = st.commit_tables(cat);
         // The versions this transaction's rows carry: its own, and its

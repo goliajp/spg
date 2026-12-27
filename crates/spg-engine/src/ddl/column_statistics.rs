@@ -88,7 +88,7 @@ impl Engine {
         tx.is_none_or(|state| {
             self.metadata_alter_family(alter)
                 .iter()
-                .all(|table| !state.exclusive_tables.contains(table))
+                .all(|table| !state.copy.exclusive_tables.contains(table))
         })
     }
 
@@ -145,7 +145,7 @@ impl Engine {
         let Some(tx) = self.own_open_tx().and_then(|tx| self.tx_catalogs.get(&tx)) else {
             return;
         };
-        if tx.table_metadata.is_empty() {
+        if tx.copy.table_metadata.is_empty() {
             return;
         }
         let catalog = self.active_catalog();
@@ -154,7 +154,7 @@ impl Engine {
                 && *mode == TableLockMode::ShareUpdateExclusive
                 && catalog
                     .get(name)
-                    .is_some_and(|table| tx.table_metadata.contains_key(&table.schema().name))
+                    .is_some_and(|table| tx.copy.table_metadata.contains_key(&table.schema().name))
             {
                 // this DDL still installs its whole private table at COMMIT
                 *mode = TableLockMode::ShareRowExclusive;
@@ -208,17 +208,17 @@ impl Engine {
     ) {
         let key = &table.schema().name;
         if let Some(state) = self.tx_catalogs.get_mut(&tx)
-            && !state.exclusive_tables.contains(key)
+            && !state.copy.exclusive_tables.contains(key)
         {
-            let edits =
-                state
-                    .table_metadata
-                    .entry(key.clone())
-                    .or_insert_with(|| TableMetadataEdits {
-                        table_at_edit: table.clone(),
-                        targets: BTreeMap::new(),
-                        cluster_selection_changed: false,
-                    });
+            let edits = state
+                .copy
+                .table_metadata
+                .entry(key.clone())
+                .or_insert_with(|| TableMetadataEdits {
+                    table_at_edit: table.clone(),
+                    targets: BTreeMap::new(),
+                    cluster_selection_changed: false,
+                });
             edits.targets.extend(targets);
             edits.cluster_selection_changed |= cluster_selection_changed;
             edits.table_at_edit = table;

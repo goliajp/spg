@@ -54,22 +54,23 @@ pub(crate) fn copy_again(other: impl Fn(&str) -> bool, cat: &spg_storage::Catalo
                 return true;
             }
             (slot.drawn, slot.touched, slot.gone) = (None, false, false);
+            slot.oid = crate::sequence::identity::oid_of(cat, key);
             let now = cat.sequence(key).map(|def| slot.def = def.clone());
             now.is_some()
         });
     });
 }
 
-/// Sequence `old` is now `new`, which stands at `now`; what was drawn is
+/// Sequence `old` is now `new` of this OID, which stands at `now`; what was drawn is
 /// written out. The old key holds nothing to write back over the sequence
 /// and draws nothing; one the sequence held before under `new` holds it again.
-pub(crate) fn renamed(old: &str, new: &str, now: &SequenceDef) {
+pub(crate) fn renamed(old: &str, new: &str, oid: Option<u32>, now: &SequenceDef) {
     with(|d| {
         if let Some(slot) = d.slots.get_mut(old) {
             (slot.touched, slot.gone) = (false, true);
         }
         if let Some(slot) = d.slots.get_mut(new) {
-            slot.def = now.clone();
+            (slot.def, slot.oid) = (now.clone(), oid);
             (slot.drawn, slot.touched, slot.gone) = (None, false, false);
         }
     });
@@ -129,7 +130,7 @@ impl crate::Engine {
             None => self.active_catalog().sequence(new),
         };
         if let Some(now) = now {
-            renamed(old, new, now);
+            renamed(old, new, self.sequence_oid(new), now);
         }
     }
 

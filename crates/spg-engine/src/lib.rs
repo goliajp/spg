@@ -191,6 +191,7 @@ mod legacy_matrices;
 mod section_safety;
 mod shared;
 mod shared_comments;
+mod shared_value;
 mod split_commit;
 mod sync;
 mod world;
@@ -701,24 +702,12 @@ pub const COMPACTION_TARGET_DEFAULT_BYTES: u64 = 4 * 1024 * 1024;
 /// `Engine.catalog`) or rolls back (slot removed, catalog discarded).
 #[derive(Debug, Default, Clone)]
 struct TxState {
-    /// The TX's shadow copy of the catalog: cloned from `Engine.catalog` at
-    /// BEGIN, written by the TX, installed over it at COMMIT.
-    catalog: Catalog,
-    /// 9.2.0 — what `catalog` has of the committed catalog: as of BEGIN, the move onto a copy, a
-    /// rebase, a table's fold; may be newer than `rebased_at_epoch`. COMMIT merges the registries
-    /// three ways against it and folds each table that is no longer this one.
-    aligned: Catalog,
-    /// 9.2.0 — the committed user store `users` was copied from.
-    users_start: Option<alloc::sync::Arc<crate::users::UserStore>>,
-    /// v7.37 (round 828) — the TX's shadow copy of the user store, made by
-    /// its first role DDL and merged in at COMMIT, so `BEGIN; CREATE ROLE
-    /// r; ROLLBACK` leaves no role. Other sessions and the auth path read
-    /// the committed store: an uncommitted role can neither log in nor be seen elsewhere.
-    users: Option<crate::users::UserStore>,
+    /// Its copy of the database, and what goes back with it.
+    copy: crate::transaction::TxCopy,
     /// Per-TX savepoint stack: each name with the transaction as it was. `ROLLBACK TO <name>`
     /// restores from the entry and pops everything after it; `RELEASE <name>` discards the entry
     /// and everything after.
-    savepoints: Vec<(String, crate::transaction::StatementImage)>,
+    savepoints: Vec<(String, crate::transaction::CopyImage)>,
     /// v7.40.12 — the host opened this transaction itself, to wrap a multi-statement script
     /// ([`Engine::mark_tx_implicit`]); a `BEGIN` in it makes the block the client's own, as on PG.
     opened_implicitly: bool,
@@ -809,10 +798,6 @@ struct TxState {
     /// Statements run inside this tx; the first sees the BEGIN-time clone
     /// unchanged, so rebasing starts from the second.
     stmts_run: u32,
-    /// The `commit_epoch` this tx last rebased against: while it has not moved, nothing committed
-    /// to the base and the per-statement RC rebase, a scan of every touched table, is skipped. An
-    /// extra bump only costs a rebase; a missed one would be wrong.
-    rebased_at_epoch: u64,
     /// (old RowId → new RowId) of each in-place UPDATE, by table: a rebase that skips a conflicting
     /// tombstone drops its paired insert too, or the row would be duplicated.
     update_pairs: alloc::collections::BTreeMap<
@@ -832,11 +817,8 @@ struct TxState {
     /// 9.2.0 (N4) — for an in-place transaction, its open savepoints, each
     /// with the writer version its writes carry, innermost last.
     place_savepoints: Vec<(String, u64)>,
-    /// Sequences put back, as `(savepoint depth, key, last, called)` before.
-    sequence_undo: Vec<(usize, String, i64, bool)>,
-    /// Tables it locked beyond writing rows: COMMIT installs them as its copy has them.
-    exclusive_tables: alloc::collections::BTreeSet<String>,
-    table_metadata: crate::ddl::column_statistics::TableMetadataChanges,
+    /// The sequences it restarted, oldest first.
+    sequence_undo: Vec<sequence::position::Restart>,
     /// 9.2.0 (N4) — its versions stamped rows of the committed tables (it
     /// began in place): ending it uncommitted takes them back, even from a copy.
     stamped_world: bool,
@@ -875,7 +857,7 @@ pub struct MysqlWarning {
 
 #[derive(Debug)]
 pub(crate) struct SessionBag {
-    pub(crate) session_params: BTreeMap<String, String>,
+    pub(crate) session_params: shared_value::Settings,
     pub(crate) backslash_escapes: bool,
     /// v7.39 (round 470) — is the MySQL session in a strict `sql_mode`?
     ///
@@ -979,6 +961,8 @@ pub(crate) struct SessionBag {
         Vec<(alloc::string::String, spg_sql::ast::ForeignKeyConstraint)>,
     /// The running statement's NOTICEs, for [`Engine::take_notices`]; cleared before the next.
     pub(crate) pending_notices: Vec<Notice>,
+    pub(crate) waited_notices: Vec<Notice>, // of a run that has to wait: sent if it is the last
+    pub(crate) notice_pass: Option<execute::notice_pass::QueuedBefore>, // while a statement runs
     /// The parsed statement's retyped columns' warnings (position, column, message).
     pub(crate) retype_warnings: Vec<(usize, String, String)>,
     /// What the statement's rules' SELECTs returned, for the client ahead of its own result.
@@ -1086,7 +1070,7 @@ impl Default for SessionBag {
             mysql_ansi_quotes: false,
             speaks_mysql: false,
             mysql_only_full_group_by: true,
-            session_params: BTreeMap::new(),
+            session_params: Default::default(),
             backslash_escapes: false,
             mysql_warnings: Vec::new(),
             mysql_statement_warning_count: 0,
@@ -1119,6 +1103,8 @@ impl Default for SessionBag {
             foreign_key_checks: true,
             pending_foreign_keys: Vec::new(),
             pending_notices: Vec::new(),
+            waited_notices: Vec::new(),
+            notice_pass: None,
             retype_warnings: Vec::new(),
             rule_rows: Vec::new(),
             rule_path: Vec::new(),
@@ -2596,7 +2582,7 @@ impl Engine {
         {
             let n = (*self.sess().names).clone();
             let catalogs = core::iter::once(&mut self.world.catalog)
-                .chain(self.tx_catalogs.values_mut().map(|t| &mut t.catalog));
+                .chain(self.tx_catalogs.values_mut().map(|t| &mut t.copy.catalog));
             catalogs.for_each(|c| c.set_name_context(n.clone()));
         }
         self.install_thread_names();
@@ -3062,7 +3048,7 @@ impl Engine {
     pub(crate) fn effective_users(&self) -> &crate::users::UserStore {
         if let Some(tx) = self.current_tx
             && let Some(state) = self.tx_catalogs.get(&tx)
-            && let Some(shadow) = &state.users
+            && let Some(shadow) = &state.copy.users
         {
             return shadow;
         }
@@ -3081,21 +3067,16 @@ impl Engine {
             .filter(|tx| self.tx_catalogs.contains_key(tx));
         match tx_slot {
             Some(tx) => {
-                if self
-                    .tx_catalogs
-                    .get(&tx)
-                    .is_some_and(|state| state.users.is_none())
+                if let Some(state) = self.tx_catalogs.get_mut(&tx)
+                    && state.copy.users.is_none()
                 {
-                    let committed = (*self.world.users).clone();
-                    let start = self.world.users.clone();
-                    if let Some(state) = self.tx_catalogs.get_mut(&tx) {
-                        state.users = Some(committed);
-                        state.users_start = Some(start);
-                    }
+                    state.copy.users = Some(self.world.users.clone());
+                    state.copy.users_start = Some(self.world.users.clone());
                 }
                 self.tx_catalogs
                     .get_mut(&tx)
-                    .and_then(|state| state.users.as_mut())
+                    .and_then(|state| state.copy.users.as_mut())
+                    .map(alloc::sync::Arc::make_mut)
                     .expect("role shadow ensured just above for an open tx slot")
             }
             None => alloc::sync::Arc::make_mut(&mut self.world.users),
@@ -3248,7 +3229,7 @@ impl Engine {
         // 9.2.0 (N4) — an in-place transaction's tables are the committed
         // ones (see `active_catalog`).
         match self.tx_catalogs.get(&tx_id) {
-            Some(s) if !s.in_place => &s.catalog,
+            Some(s) if !s.in_place => &s.copy.catalog,
             _ => &self.world.catalog,
         }
     }
@@ -3258,7 +3239,7 @@ impl Engine {
             // 9.2.0 (N4) — an in-place transaction reads the committed
             // database; its own rows there carry its versions.
             Some(t) => match self.tx_catalogs.get(&t) {
-                Some(s) if !s.in_place => &s.catalog,
+                Some(s) if !s.in_place => &s.copy.catalog,
                 _ => &self.world.catalog,
             },
             None => &self.world.catalog,
@@ -3272,7 +3253,7 @@ impl Engine {
                 Some(s) if !s.in_place => {
                     // v7.39 (round 494) — see `TxState::shadow_dirty`.
                     s.shadow_dirty = true;
-                    &mut s.catalog
+                    &mut s.copy.catalog
                 }
                 _ => &mut self.world.catalog,
             },

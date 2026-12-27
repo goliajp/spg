@@ -41,7 +41,7 @@ impl Engine {
         if (st.row_redo_settled && !st.row_redo)
             || !st.sequence_undo.is_empty()
             || self.sess().copy_hold.is_some()
-            || (!st.in_place && copy_moves_counters(&st.catalog, &st.aligned))
+            || (!st.in_place && copy_moves_counters(&st.copy.catalog, &st.copy.aligned))
         {
             return Err(EngineError::NeedsWriteSection);
         }

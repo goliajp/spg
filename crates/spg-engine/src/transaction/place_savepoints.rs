@@ -9,6 +9,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::TxCopy;
 use crate::{Engine, TxId};
 
 impl Engine {
@@ -43,27 +44,18 @@ impl Engine {
         let fresh = self.begin_writer_version();
         // before the copy is taken, so it holds the positions put back
         self.undo_sequence_restarts(tx, false);
-        let copy = (!self.tx_catalogs.get(&tx).is_some_and(|s| s.in_place)).then(|| {
-            let mut c = self.world.catalog.clone();
-            c.clear_dirty_tables();
-            c
-        });
-        let aligned = self.world.catalog.clone();
-        let epoch = self.world.commit_epoch;
+        let copy = (!self.tx_catalogs.get(&tx).is_some_and(|s| s.in_place))
+            .then(|| TxCopy::of(&self.world.catalog, self.world.commit_epoch));
         let mut settled = None;
         if let Some(s) = self.tx_catalogs.get_mut(&tx) {
             s.place_savepoints.push((String::from(name), fresh));
             if let Some(copy) = copy {
-                s.catalog = copy;
-                settled = Some(core::mem::replace(&mut s.aligned, aligned));
-                s.rebased_at_epoch = epoch;
+                settled = Some(core::mem::replace(&mut s.copy, copy).aligned);
                 s.savepoints.clear();
-                s.exclusive_tables.clear();
-                s.table_metadata.clear();
             }
         }
         if settled.is_some() {
-            self.forget_vanished_cursor_tables(settled.as_ref());
+            self.forget_vanished_cursor_tables(settled.as_deref());
         }
         if let Some(g) = self.tx_gucs.get_mut(&tx)
             && let Some(p) = g.savepoints.iter().rposition(|(n, ..)| n == name)

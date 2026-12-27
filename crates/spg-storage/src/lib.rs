@@ -5212,7 +5212,7 @@ pub struct Catalog {
     /// [`name_context`] — because this catalog is shared by every
     /// connection and cloned into every transaction's shadow; what is kept
     /// here is what a single-session host uses.
-    names: name_context::NameContext,
+    names: Arc<name_context::NameContext>,
     /// 9.2.0 — whether lookups prefer the calling thread's context over
     /// `names`. An engine turns it on for the catalog its sessions share
     /// (and every clone of it — a transaction's shadow — inherits it); a
@@ -5848,7 +5848,7 @@ impl Catalog {
             },
             tables: Vec::new(),
             by_name: CowMeta::inline(BTreeMap::new()),
-            names: name_context::NameContext::new(),
+            names: Arc::default(),
             follows_thread_names: false,
             dirty_tables: CowMeta::inline(alloc::collections::BTreeSet::new()),
             dirty_nontable: CowMeta::inline(alloc::collections::BTreeSet::new()),
@@ -6857,16 +6857,16 @@ impl Catalog {
     /// the way it installs `temp_prefix`: on every session switch, into
     /// the main catalog and into every open transaction's shadow.
     pub fn set_case_insensitive_names(&mut self, on: bool) {
-        self.names.case_insensitive_names = on;
+        self.own_names().case_insensitive_names = on;
         // a MySQL session, too, where `db.t` names a database
-        self.names.keys_name_their_database = on;
+        self.own_names().keys_name_their_database = on;
     }
 
     /// v7.39 (round 436) — install the calling session's temp namespace.
     /// `None` disables temp resolution entirely (a session that never made
     /// one pays a single `Option` check per lookup).
     pub fn set_temp_prefix(&mut self, prefix: Option<String>) {
-        self.names.temp_prefix = prefix;
+        self.own_names().temp_prefix = prefix;
     }
 
     /// The mangled storage name a temp table of `name` takes in this

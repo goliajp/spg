@@ -268,22 +268,24 @@ impl Engine {
             let mut eng = engine_cell.borrow_mut();
             match step {
                 triggers::BlockSavepoint::Take => {
-                    block_saved.borrow_mut().push(eng.block_savepoint());
+                    block_saved.borrow_mut().push(eng.block_mark());
                 }
                 triggers::BlockSavepoint::RollBack => {
                     if let Some(saved) = block_saved.borrow_mut().pop() {
-                        eng.roll_block_back(saved);
+                        eng.undo_statement(saved);
                     }
                     *failed_with.borrow_mut() = None;
                 }
                 triggers::BlockSavepoint::Release => {
-                    block_saved.borrow_mut().pop();
+                    if let Some(saved) = block_saved.borrow_mut().pop() {
+                        eng.release_block(&saved);
+                    }
                 }
             }
             eng.sess_mut().routine_tx.protected_depth = outer + block_saved.borrow().len() as u32;
         };
         // 8.0.3 — a DO is ONE statement, and a statement that fails leaves nothing behind
-        let before = engine_cell.borrow().active_catalog().clone();
+        let before = engine_cell.borrow().statement_mark();
         let hooks = LiveHooks {
             dts: dts.as_deref(),
             select_into: &resolver_fn,
@@ -305,7 +307,7 @@ impl Engine {
             Ok(r) => return Ok(r),
             Err(e) => e,
         };
-        engine_cell.borrow_mut().put_catalog_back(before);
+        engine_cell.borrow_mut().undo_statement(before);
         // PostgreSQL's CONTEXT line, from the statement the walker was on
         if trace.at.get().0 > 0 {
             // an error PG reports as QUERY has no line quoting the statement

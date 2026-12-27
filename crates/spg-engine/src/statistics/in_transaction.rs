@@ -9,20 +9,31 @@ use alloc::vec::Vec;
 
 use super::{ColumnStats, Statistics};
 use crate::Engine;
+use crate::shared_value::Shared;
 
 /// Per table (by statistics key), all its columns' statistics.
-type ByTable = BTreeMap<String, BTreeMap<String, ColumnStats>>;
+pub(crate) type ByTable = BTreeMap<String, BTreeMap<String, ColumnStats>>;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TxStatistics {
-    tables: ByTable,
+    tables: Shared<ByTable>,
     /// the open savepoints, innermost last, with what stood at each
-    savepoints: Vec<(String, ByTable)>,
+    savepoints: Vec<(String, Shared<ByTable>)>,
 }
 
 impl TxStatistics {
     pub(crate) fn is_empty(&self) -> bool {
         self.tables.is_empty()
+    }
+
+    /// What [`Self::go_back`] goes back to.
+    pub(crate) fn mark(&self) -> Shared<ByTable> {
+        self.tables.clone()
+    }
+
+    /// Back to `mark`, which no savepoint was made or ended since.
+    pub(crate) fn go_back(&mut self, mark: Shared<ByTable>) {
+        self.tables = mark;
     }
 
     pub(crate) fn savepoint(&mut self, name: &str) {
@@ -45,7 +56,7 @@ impl TxStatistics {
 
     /// File what the transaction gathered among `all`.
     pub(crate) fn apply_to(&self, all: &mut Statistics) {
-        for (table, columns) in &self.tables {
+        for (table, columns) in self.tables.iter() {
             all.clear_table(table);
             for (column, stats) in columns {
                 all.set(table.clone(), column.clone(), stats.clone());

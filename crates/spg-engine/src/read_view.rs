@@ -52,7 +52,7 @@ impl Engine {
             self.shared.fk_claims.lock().hand_over(v, parent);
             // a statement's own tables are on record only after it
             for name in &st.written_tables() {
-                if let Some(t) = st.catalog.get_by_key_mut(name) {
+                if let Some(t) = st.copy.catalog.get_by_key_mut(name) {
                     t.restamp(v, own);
                 }
             }
@@ -152,7 +152,7 @@ impl crate::TxState {
     /// its copy of the database changed besides (a view's base, a cascade's
     /// child, a trigger's target), which COMMIT must carry too.
     pub(crate) fn written_tables(&self) -> alloc::collections::BTreeSet<alloc::string::String> {
-        let dirty = self.catalog.dirty_tables().iter();
+        let dirty = self.copy.catalog.dirty_tables().iter();
         dirty.chain(&self.touched_tables).cloned().collect()
     }
 

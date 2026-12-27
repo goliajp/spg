@@ -1,13 +1,14 @@
 //! A mark of the user-type tables and of the oid map, which numbers
 //! every relation's row type, to tell later whether any changed; and one
-//! of the schemas and their ACLs, which decide what a search path reaches.
+//! of the schemas, their ACLs and owners, which decide what a search path reaches.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::{
-    AclItem, Catalog, CompositeDef, CowMeta, DomainDef, EnumDef, RangeTypeDef, oid_map::OidMap,
+    AclItem, Catalog, CompositeDef, CowMeta, DomainDef, EnumDef, NonTableKind, RangeTypeDef,
+    oid_map::OidMap,
 };
 
 /// The enum, domain, composite and range tables, and the oid map that
@@ -32,7 +33,7 @@ impl core::fmt::Debug for TypeTablesMark {
 
 /// Whether `now` is the table `then` marked: the same shared table, or
 /// both still the empty table a catalog starts with.
-fn same<T>(now: &CowMeta<BTreeMap<String, T>>, then: &CowMeta<BTreeMap<String, T>>) -> bool {
+fn same<K, T>(now: &CowMeta<BTreeMap<K, T>>, then: &CowMeta<BTreeMap<K, T>>) -> bool {
     match (now, then) {
         (CowMeta::Inline(a), CowMeta::Inline(b)) => a.is_empty() && b.is_empty(),
         _ => now.same_arc(then),
@@ -66,14 +67,16 @@ impl Catalog {
     }
 }
 
-/// The schemas and their ACLs as one catalog held them: a schema dropped
-/// and made again under its name, renamed, or granted on, is no longer
-/// the one the mark holds. Holding them makes the next write copy them,
-/// which costs little: there are few schemas.
+/// The schemas, their ACLs and the owners as one catalog held them: a
+/// schema dropped and made again under its name, renamed, granted on or
+/// given to another owner is no longer the one the mark holds. The owners
+/// are those of views and types too, one table. Holding them makes the
+/// next write copy them.
 #[derive(Clone)]
 pub struct SchemaMark {
     schemas: CowMeta<BTreeSet<String>>,
     acls: CowMeta<BTreeMap<String, Vec<AclItem>>>,
+    owners: CowMeta<BTreeMap<(NonTableKind, String), String>>,
 }
 
 impl core::fmt::Debug for SchemaMark {
@@ -83,16 +86,17 @@ impl core::fmt::Debug for SchemaMark {
 }
 
 impl Catalog {
-    /// A mark of this catalog's schemas and their ACLs as they stand.
+    /// A mark of this catalog's schemas, ACLs and owners as they stand.
     #[must_use]
     pub fn schema_mark(&self) -> SchemaMark {
         SchemaMark {
             schemas: self.schemas.clone(),
             acls: self.schema_acls.clone(),
+            owners: self.object_owners.clone(),
         }
     }
 
-    /// Whether this catalog's schemas and their ACLs are the ones `mark`
+    /// Whether this catalog's schemas, ACLs and owners are the ones `mark`
     /// holds. A table never written is still the one a catalog starts with.
     #[must_use]
     pub fn schemas_unchanged(&self, mark: &SchemaMark) -> bool {
@@ -100,6 +104,6 @@ impl Catalog {
             (CowMeta::Inline(a), CowMeta::Inline(b)) => a.is_empty() && b.is_empty(),
             (now, then) => now.same_arc(then),
         };
-        set && same(&self.schema_acls, &mark.acls)
+        set && same(&self.schema_acls, &mark.acls) && same(&self.object_owners, &mark.owners)
     }
 }

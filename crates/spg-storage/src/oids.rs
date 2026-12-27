@@ -200,8 +200,7 @@ impl Catalog {
         let keep: alloc::collections::BTreeSet<(OidClass, &str)> =
             wanted.iter().map(|(c, k, _)| (*c, k.as_str())).collect();
         self.oids
-            .make_mut()
-            .retain(|(c, k), _| !classes.contains(c) || keep.contains(&(*c, k.as_str())));
+            .keep_only(|(c, k)| !classes.contains(c) || keep.contains(&(*c, k.as_str())));
         self.prune_comments();
         for (class, key, transient) in wanted {
             if self.oid_of(*class, key).is_some() {
@@ -294,7 +293,7 @@ impl Catalog {
     }
 
     pub(crate) fn forget_oid(&mut self, class: OidClass, key: &str) {
-        self.oids.make_mut().remove(&(class, String::from(key)));
+        self.oids.make_mut().forget(&(class, String::from(key)));
         self.prune_comments();
     }
 

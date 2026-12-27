@@ -1,8 +1,6 @@
 //! The session a write path evaluates under, and the DEFAULTs it
 //! computes rather than copies.
 
-use alloc::string::String;
-
 use spg_sql::ast::{SelectItem, Statement};
 use spg_storage::{ColumnSchema, DataType, Value};
 
@@ -63,7 +61,7 @@ pub(crate) fn eval_default(
 /// nothing about the connection. One value, built once per statement,
 /// and a grep for `dml_session` finds every path that has it.
 pub(crate) struct DmlSession {
-    pub gucs: alloc::collections::BTreeMap<String, String>,
+    pub gucs: crate::shared_value::Settings,
     /// Which of the engine's own settings in `gucs` a statement may read.
     pub own_settings: crate::session::internal::OwnSettings,
     pub users: alloc::sync::Arc<crate::users::UserStore>,
