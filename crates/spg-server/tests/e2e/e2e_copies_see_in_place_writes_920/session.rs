@@ -1,10 +1,13 @@
 //! A connection whose answers are told in one line each, as the scene files
 //! write them: the rows `(a,b)`, an error with its SQLSTATE, the command tag.
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+use spg_wire::{Frame, Op, WireValue};
+
+use crate::common;
 use crate::e2e_error_position_900::{field, send_msg};
 use crate::e2e_mysqlwire_query as my;
 use crate::e2e_table_locks_920::connect;
@@ -15,6 +18,7 @@ const DUE: Duration = Duration::from_secs(10);
 pub(super) enum Session {
     Postgres(Wire),
     Mysql(TcpStream),
+    Native(TcpStream),
 }
 
 /// A PostgreSQL connection and what of its answers has arrived.
@@ -37,10 +41,21 @@ impl Session {
         Self::Mysql(my::auth_open_mode(addr))
     }
 
+    pub(super) fn native(addr: &str) -> Self {
+        let s = common::connect_to(addr);
+        s.set_read_timeout(Some(DUE)).unwrap();
+        Self::Native(s)
+    }
+
     /// Send `sql` and leave its answer for later.
     pub(super) fn send(&mut self, sql: &str, extended: bool) {
         match self {
             Self::Mysql(s) => my::send_query(s, sql),
+            Self::Native(s) => {
+                let mut frame = Vec::new();
+                spg_wire::encode(&spg_wire::build_query(sql), &mut frame).unwrap();
+                s.write_all(&frame).unwrap();
+            }
             Self::Postgres(w) if extended => {
                 let mut parse = vec![0];
                 parse.extend_from_slice(sql.as_bytes());
@@ -61,7 +76,7 @@ impl Session {
     pub(super) fn copy(&mut self, sql: &str, line: &str) -> String {
         self.send(sql, false);
         let Self::Postgres(w) = self else {
-            panic!("COPY on a MySQL connection")
+            panic!("COPY on another protocol")
         };
         send_msg(&mut w.s, b'd', format!("{line}\n").as_bytes());
         send_msg(&mut w.s, b'c', &[]);
@@ -72,6 +87,7 @@ impl Session {
     pub(super) fn answer(&mut self, within: Duration) -> Option<String> {
         match self {
             Self::Mysql(s) => Some(mysql_answer(s)),
+            Self::Native(s) => Some(native_answer(s)),
             Self::Postgres(w) => w.arrived(within).then(|| w.answer()),
         }
     }
@@ -203,4 +219,44 @@ fn mysql_answer(s: &mut TcpStream) -> String {
         }
         rows.push(format!("({})", out.join(",")));
     }
+}
+
+/// `OK <rows changed>`, the rows read, or `ERROR`: the native protocol has no
+/// SQLSTATE.
+fn native_answer(s: &mut TcpStream) -> String {
+    let mut rows = Vec::new();
+    loop {
+        let mut head = [0; spg_wire::FRAME_HEADER_LEN];
+        s.read_exact(&mut head).unwrap();
+        let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let mut payload = vec![0; len];
+        s.read_exact(&mut payload).unwrap();
+        let op = Op::from_byte(head[4]).unwrap();
+        let frame = Frame { op, payload };
+        match frame.op {
+            Op::DataRow => rows.push(spg_wire::parse_data_row(&frame).unwrap()),
+            Op::DataRowBatch => rows.extend(spg_wire::parse_data_row_batch(&frame).unwrap()),
+            Op::ErrorResponse => return "ERROR".into(),
+            Op::CommandComplete if rows.is_empty() => {
+                let changed = spg_wire::parse_command_complete(&frame).unwrap();
+                return format!("OK {changed}");
+            }
+            Op::CommandComplete => break,
+            _ => {}
+        }
+    }
+    let told: Vec<String> = rows.iter().map(|row| native_cells(row)).collect();
+    told.join(" ")
+}
+
+fn native_cells(row: &[WireValue]) -> String {
+    let cells: Vec<String> = (row.iter())
+        .map(|value| match value {
+            WireValue::Int(n) => n.to_string(),
+            WireValue::BigInt(n) => n.to_string(),
+            WireValue::Text(text) => text.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    format!("({})", cells.join(","))
 }

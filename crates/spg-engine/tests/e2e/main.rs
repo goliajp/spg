@@ -172,6 +172,7 @@ mod e2e_catalog_types_round514;
 mod e2e_catalog_vectors_v73911;
 mod e2e_catalog_views_are_catalogued_900;
 mod e2e_ceil;
+mod e2e_chained_copy_920;
 mod e2e_char1_concat_v73911;
 mod e2e_char_bool_round41;
 mod e2e_char_type_and_catalog_900;

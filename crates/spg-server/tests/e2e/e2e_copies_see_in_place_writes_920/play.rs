@@ -4,6 +4,7 @@
 //! # the scene's name
 //! 40001 may come at COMMIT        the refusal of a statement that PostgreSQL
 //!                                 makes at once may be the block's COMMIT's
+//! no follower                     none runs beside: a CHECKPOINT cuts the log
 //! setup primary key               t with a key on i, or without: `no key`
 //! - CREATE SEQUENCE sq            one more statement of the setup
 //! A INSERT INTO t VALUES (4, 4) => INSERT 0 1
@@ -14,8 +15,9 @@
 //! !extended A COMMIT: ROLLBACK    the same in one protocol only
 //! ```
 //!
-//! The letter is the connection; M is a MySQL connection, `Bx` always speaks
-//! the extended protocol and `Bs` never. `<- 5` is the line of a COPY.
+//! The letter is the connection; M is a MySQL connection and N one of the
+//! native protocol, `Bx` always speaks the extended protocol and `Bs` never.
+//! `<- 5` is the line of a COPY.
 
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -38,6 +40,7 @@ struct Step<'a> {
 struct Scene<'a> {
     name: &'a str,
     late_refusal: bool,
+    followed: bool,
     setup: Vec<String>,
     steps: Vec<Step<'a>>,
     reads: Vec<(&'a str, &'a str)>,
@@ -51,6 +54,7 @@ impl<'a> Scene<'a> {
         let mut scene = Self {
             name: lines.next().unwrap().strip_prefix("# ").expect("a name"),
             late_refusal: false,
+            followed: true,
             setup: Vec::new(),
             steps: Vec::new(),
             reads: Vec::new(),
@@ -61,6 +65,8 @@ impl<'a> Scene<'a> {
                 scene.setup = tables(key);
             } else if line == "40001 may come at COMMIT" {
                 scene.late_refusal = true;
+            } else if line == "no follower" {
+                scene.followed = false;
             } else if let Some(sql) = line.strip_prefix("- ") {
                 scene.setup.push(sql.into());
             } else if let Some(known) = line.strip_prefix('!') {
@@ -100,7 +106,7 @@ fn tables(key: &str) -> Vec<String> {
 /// Play every scene of `file`; the test fails at the end, naming each scene
 /// that differs from PostgreSQL otherwise than its `!` lines say, and how. A
 /// scene that gets right is named too: its lines have to go.
-pub(super) fn all(file: &str) {
+pub(crate) fn all(file: &str) {
     let (red, green) = plays(file);
     assert!(
         red.is_empty(),
@@ -184,12 +190,13 @@ pub(super) fn serve(dir: &Path, name: &str, primary: Option<&str>) -> (ChildGuar
 fn play(scene: &Scene, extended: bool) -> Vec<String> {
     let dir = unique_dir();
     let (primary, addrs) = serve(&dir, "p", None);
-    let (follower, f_addrs) = serve(&dir, "f", addrs.repl.as_deref());
+    let follower = (scene.followed).then(|| serve(&dir, "f", addrs.repl.as_deref()));
     let mut told = answers(scene, &addrs, extended);
     told.extend(read("online", &addrs, &scene.reads));
-    told.extend(caught_up(&dir));
-    told.extend(read("follower", &f_addrs, &scene.reads));
-    drop(follower);
+    if let Some((_follower, f_addrs)) = follower {
+        told.extend(caught_up(&dir));
+        told.extend(read("follower", &f_addrs, &scene.reads));
+    }
     told.extend(after_stops(&dir, "p", primary, &scene.reads));
     told
 }
@@ -257,6 +264,7 @@ fn answers(scene: &Scene, addrs: &ServerAddrs, extended: bool) -> Vec<String> {
         let (name, how) = step.who.split_at(1);
         let s = sessions.entry(name).or_insert_with(|| match name {
             "M" => Session::mysql(addrs.mysqlwire.as_deref().unwrap()),
+            "N" => Session::native(&addrs.native),
             _ => Session::postgres(pg),
         });
         got.push(match step.sql.split_once(" <- ") {
@@ -290,10 +298,13 @@ fn answers(scene: &Scene, addrs: &ServerAddrs, extended: bool) -> Vec<String> {
         .collect()
 }
 
-/// PostgreSQL's answer to the step, for M as the MySQL protocol says it.
+/// PostgreSQL's answer to the step, for M and N as their protocols say it.
 fn wanted(step: &Step) -> String {
-    if step.who != "M" {
+    if step.who != "M" && step.who != "N" {
         return step.want.into();
+    }
+    if step.who == "N" && step.want.contains("ERROR ") {
+        return "ERROR".into();
     }
     if step.want.starts_with('(') {
         return step.want.rsplit_once(" SELECT ").unwrap().0.into();

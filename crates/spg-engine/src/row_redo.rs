@@ -186,15 +186,16 @@ fn net_changes<'a>(
 impl crate::Engine {
     /// Log transaction `tx`'s writes as row changes at its COMMIT.
     pub fn begin_row_redo(&mut self, tx: TxId) {
-        // Without in-place versions a write leaves no stamp to find.
-        if !self.mvcc_inplace {
-            return;
-        }
         // The transaction writes the committed tables itself: no copy, no
         // rebase. (A MySQL session undoes a statement by its copy.)
         let mysql = self.sess().speaks_mysql;
-        if let Some(st) = self.tx_catalogs.get_mut(&tx)
+        // without in-place versions a write leaves no stamp to find
+        if self.mvcc_inplace
+            && let Some(st) = self.tx_catalogs.get_mut(&tx)
             && !core::mem::replace(&mut st.row_redo_settled, true)
+            // a block that AND CHAIN opened may have used its copy by now
+            && !st.shadow_dirty
+            && st.savepoints.is_empty()
         {
             st.row_redo = true;
             if !mysql {

@@ -21,7 +21,7 @@
 //! them today is written down beside PostgreSQL's answers, and a test is red
 //! as soon as it says anything else.
 
-mod play;
+pub(crate) mod play;
 mod session;
 
 use std::time::Duration;

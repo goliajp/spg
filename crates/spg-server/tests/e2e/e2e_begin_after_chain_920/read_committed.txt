@@ -1,0 +1,290 @@
+# READ COMMITTED, COMMIT AND CHAIN, a row, BEGIN
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N COMMIT => COMMIT
+! follower: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (6,6)
+! start 1: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (6,6)
+! start 2: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (4,4) (6,6)
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, COMMIT AND CHAIN, a row, BEGIN, then CHECKPOINT
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+C INSERT INTO t VALUES (9, 9) => INSERT 0 1
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6) (9,9)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, ROLLBACK AND CHAIN, a row, BEGIN
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N ROLLBACK AND CHAIN => ROLLBACK
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N COMMIT => COMMIT
+! follower: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (6,6)
+! start 1: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (6,6)
+! start 2: SELECT i, j FROM t ORDER BY i, j: (1,1) (2,2) (3,3) (6,6)
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (5,5) (6,6)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, ROLLBACK AND CHAIN, a row, BEGIN, then CHECKPOINT
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N ROLLBACK AND CHAIN => ROLLBACK
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+C INSERT INTO t VALUES (9, 9) => INSERT 0 1
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (5,5) (6,6) (9,9)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, nothing between, BEGIN
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, a number, BEGIN
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N SELECT nextval('sq') => (1) SELECT 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,t)
+
+# READ COMMITTED, a query, BEGIN
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N SELECT count(*) FROM t => (4) SELECT 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, a new table, BEGIN
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N CREATE TABLE n (i int) => CREATE TABLE
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO n VALUES (1) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+? SELECT i FROM n => (1)
+
+# READ COMMITTED, a SAVEPOINT, BEGIN, back to it
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N SAVEPOINT a => SAVEPOINT
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N ROLLBACK TO a => ROLLBACK
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (6,6)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, a row and a SAVEPOINT, BEGIN, back to it
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N SAVEPOINT a => SAVEPOINT
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N ROLLBACK TO a => ROLLBACK
+N INSERT INTO t VALUES (7, 7) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (7,7)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, a row, BEGIN, ROLLBACK
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N ROLLBACK => ROLLBACK
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, another session's row, BEGIN
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+C INSERT INTO t VALUES (9, 9) => INSERT 0 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6) (9,9)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, a chain in the chained block, BEGIN
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+N BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+N INSERT INTO t VALUES (4, 4) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N INSERT INTO t VALUES (5, 5) => INSERT 0 1
+N COMMIT AND CHAIN => COMMIT
+N INSERT INTO t VALUES (6, 6) => INSERT 0 1
+N BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+N INSERT INTO t VALUES (7, 7) => INSERT 0 1
+N COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6) (7,7)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, PostgreSQL protocol, a row, BEGIN
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A COMMIT AND CHAIN => COMMIT
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+A INSERT INTO t VALUES (6, 6) => INSERT 0 1
+A COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, PostgreSQL protocol, a SAVEPOINT, BEGIN, back to it
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+A BEGIN ISOLATION LEVEL READ COMMITTED => BEGIN
+A INSERT INTO t VALUES (4, 4) => INSERT 0 1
+A COMMIT AND CHAIN => COMMIT
+A SAVEPOINT a => SAVEPOINT
+A BEGIN => WARNING 25001 there is already a transaction in progress BEGIN
+A INSERT INTO t VALUES (5, 5) => INSERT 0 1
+A ROLLBACK TO a => ROLLBACK
+A INSERT INTO t VALUES (6, 6) => INSERT 0 1
+A COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (6,6)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, all in one message
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+Bs BEGIN ISOLATION LEVEL READ COMMITTED; INSERT INTO t VALUES (4, 4); COMMIT AND CHAIN; INSERT INTO t VALUES (5, 5); BEGIN; INSERT INTO t VALUES (6, 6); COMMIT => BEGIN INSERT 0 1 COMMIT INSERT 0 1 WARNING 25001 there is already a transaction in progress BEGIN INSERT 0 1 COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# READ COMMITTED, one message that opens no block first
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+Bs INSERT INTO t VALUES (4, 4); BEGIN; INSERT INTO t VALUES (5, 5); COMMIT AND CHAIN; INSERT INTO t VALUES (6, 6); BEGIN; INSERT INTO t VALUES (7, 7); COMMIT => INSERT 0 1 BEGIN INSERT 0 1 COMMIT INSERT 0 1 WARNING 25001 there is already a transaction in progress BEGIN INSERT 0 1 COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6) (7,7)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)
+
+# MySQL protocol, a row and a SAVEPOINT, BEGIN, which commits them first
+no follower
+setup primary key
+- CREATE SEQUENCE sq
+M BEGIN => BEGIN
+M INSERT INTO t VALUES (4, 4) => INSERT 0 1
+M COMMIT AND CHAIN => COMMIT
+M INSERT INTO t VALUES (5, 5) => INSERT 0 1
+M SAVEPOINT a => SAVEPOINT
+M BEGIN => BEGIN
+M INSERT INTO t VALUES (6, 6) => INSERT 0 1
+M COMMIT => COMMIT
+C CHECKPOINT => CHECKPOINT
+? SELECT i, j FROM t ORDER BY i, j => (1,1) (2,2) (3,3) (4,4) (5,5) (6,6)
+? SELECT i, j FROM u ORDER BY i, j => (1,1) (2,2) (3,3)
+? SELECT last_value, is_called FROM sq => (1,f)

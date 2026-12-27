@@ -593,6 +593,14 @@ the current build; this file is a release-organized view.
   to start again. A table another session dropped and made again could not be
   read until the server was restarted. All of these now end as in PostgreSQL
   18.6.
+- On the native protocol, a `BEGIN` sent in a block that `COMMIT AND CHAIN` or
+  `ROLLBACK AND CHAIN` had opened could lose the whole database. In a block
+  that had written something or made a savepoint before that `BEGIN`, the
+  COMMIT could leave every session without tables, sequences and all else
+  until the server was started again. A CHECKPOINT in that state wrote the
+  empty database, and then no start brought it back. Where the block went back
+  to such a savepoint, it could lose rows written after that, or keep rows
+  that the `ROLLBACK TO` should have taken back.
 
 ## [9.1.0] — 2026-09-24
 
